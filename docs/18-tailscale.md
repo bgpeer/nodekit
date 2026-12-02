@@ -8,7 +8,7 @@
 
 - **`1 安装 Tailscale`** —— 拉官方安装脚本，按系统走包管理器装客户端，装完校一遍 `tailscale version`。已装就跳过。
 - **`2 加入网络`** —— 去 Tailscale 控制台 → 设置 → 钥匙 → 生成 auth key，粘过来。key 只显示一次，形如 `tskey-auth-…`；别拿 API key（`tskey-api-…` 开头，调接口用的）来登录。Tailscale 没有账号密码登录。
-  - key 只在内存里走一趟：粘贴时不回显，传给 tailscale 用 `--auth-key=file:` 指向一张 0600 的临时文件，跑完立刻删；不写配置、不记日志、不进进程命令行。
+  - key 只在内存里走一趟：粘贴时可见输入，读到只印长度（"已输入 N 位"），传给 tailscale 用 `--auth-key=file:` 指向一张 0600 的临时文件，跑完立刻删；不写配置、不记日志、不进进程命令行。
   - 已经在网络里就不再重复加，要换网络先跑 4 退出登录。
   - 加入成功记一行业已加入的本机 IP 和主机名到 `/etc/bgpeer/tailscale.conf`（0600，不含 key）。
   - 不想用 key 也可以直接跑 `tailscale up`，按给的链接在浏览器里登录。

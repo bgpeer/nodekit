@@ -90,19 +90,18 @@ ts.time.sleep = lambda s: None
 ts.socket.gethostname = lambda: "testhost"
 ts._fetch = lambda *a, **k: None
 
-KEYS = []
-ts.getpass.getpass = lambda *a, **k: KEYS.pop(0) if KEYS else ""
-ANS = []
+ANS = []           # _ask 的答案队列：key 和菜单选择都从这里取（run() 里按 keys 在前、答案在后拼）
+PROMPTS = []       # 每次 _ask 收到的提示词：断言 key 提示可见、没有"不回显"用
 def ask(p=""):
     print(p, end="")
+    PROMPTS.append(p)
     if not ANS:
         raise AssertionError("还在问：答案没给够")
     return ANS.pop(0)
 ts._ask = ask
 def run(f, *answers, **kw):
-    ANS[:] = list(answers)
-    if "keys" in kw:
-        KEYS[:] = list(kw["keys"])
+    ANS[:] = list(kw.get("keys", [])) + list(answers)
+    PROMPTS.clear()
     CALLS.clear()
     b = io.StringIO()
     with contextlib.redirect_stdout(b):
@@ -134,8 +133,8 @@ check("对端解析：在线离线分得清，IP 主机名系统都对",
 STATUS_JSON["text"] = "not json"
 check("对端解析：JSON 坏了就当没拿到，不报错", ts._peers() is None)
 STATUS_JSON["text"] = PEERS
-check("版本号是 1.0.0 起，ensure_remote_script 认得 VERSION 这一行",
-      tuple(map(int, ts.VERSION.split("."))) >= (1, 0, 0)
+check("版本号是 1.0.1（改了就升最后一位），ensure_remote_script 认得 VERSION 这一行",
+      ts.VERSION == "1.0.1"
       and re.search(r'^(?:SCRIPT_VERSION|VERSION)\s*=\s*"([^"]+)"',
                     open(os.path.join(ROOT, "tailscale.py"), encoding="utf-8").read(), re.M).group(1) == ts.VERSION)
 
@@ -192,6 +191,12 @@ check("加入成功：调的是 --auth-key=file:，命令行里一个 key 字符
       and any(c.startswith("tailscale up --auth-key=file:") for c in CALLS)
       and not any("tskey-auth-" in c for c in CALLS)
       and "已加入网络" in out and "1.2.3.4" in out)
+check('粘 key 是可见输入：不再走 getpass，提示里没有"不回显"',
+      not hasattr(ts, "getpass")
+      and any(p == "  粘贴 auth key: " for p in PROMPTS)
+      and not any("不回显" in p for p in PROMPTS))
+check('读到 key 只印长度：屏上写"已输入 29 位"，key 本身一个字都没印出来',
+      "已输入 29 位" in out and "tskey-auth-abcdefgh1234567890" not in out)
 check("传 key 的临时文件：0600，跑完立刻删了",
       KEYFILE_MODE["mode"] == 0o600 and not os.path.exists(ts.TS_KEY_TMP))
 check("加入成功：配置记了本机 IP 和主机名、是 0600，里面没有 key",
@@ -216,7 +221,7 @@ check("key 不对：拦下来，不跑 tailscale up",
       not LOGGED_IN["v"] and "key 不对" in out and not any("tailscale up" in c for c in CALLS))
 INSTALLED["v"] = False
 r, out = run(ts.join, keys=["tskey-auth-abcdefgh1234567890"])
-check("没安装：先跑 1 安装，不问 key", "先跑 1 安装" in out and KEYS == ["tskey-auth-abcdefgh1234567890"])
+check("没安装：先跑 1 安装，不问 key", "先跑 1 安装" in out and ANS == ["tskey-auth-abcdefgh1234567890"])
 INSTALLED["v"] = True
 
 print("五、状态 / 退出登录 / 卸载")
