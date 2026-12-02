@@ -34,7 +34,7 @@ key 存进 `/etc/bgpeer/tailscale.key`（0600、仅 root 可读）之后，主�
 
 - **mihomo YAML**：proxies 里加一个 `Tailscale` 节点（`type: tailscale`，`auth-key` 从 key 文件取，`udp: true`），再加两条规则把 tailnet 流量指过去：`IP-CIDR,100.64.0.0/10` 和 MagicDNS 的 `DOMAIN-SUFFIX,ts.net`。只让 tailnet 流量走它，别的流量保持现有分流不变。
   - 这一版**不设 exit-node、不动 MATCH**：想让手机上网走 VPS 出口，要么在 Tailscale 节点上手动加 `exit-node`，要么在 Tailscale App 里选出口节点（见上面 6 号）。
-  - 节点不会被随机分组扫进去：生成时各分组的 `exclude-type` 会补上 `tailscale`（用户模板一个字不动）。
+  - 节点不进随机测速组：生成时只有测速组（`URLTEST_COMMON`、`COUNTRY_COMMON`）的 `exclude-type` 会补上 `tailscale`；手动 select 分组共用的 `AUTO_COMMON` 不动，`exclude-type` 还是 `direct`，靠 `include-all` 把它扫进去，面板上能看到、能手动点（用户模板一个字不动）。
   - mihomo 的 Tailscale 出站要内核 v1.19.25 以上才有；老客户端的 mihomo 认不出这个节点会起不来，升级客户端再拉订阅。
 - **sing-box JSON**：endpoints 里加一个 tailscale endpoint（`tag: tailscale`，`auth_key` 从 key 文件取），route 里加一条 `100.64.0.0/10`（和 `ts.net` 域名）走它的规则。sing-box 1.12.0 以上才有 Tailscale endpoint。
 - **小火箭 conf**：只加一条规则 `IP-CIDR,100.64.0.0/10,TAILSCALE,no-resolve`——`TAILSCALE` 是小火箭开了 Tailscale 隧道后的内置策略名。**key 本身不进 .conf**：小火箭的 Tailscale 是 App 里单独的开关，auth key 还得在 App 里填，订阅里只有这条规则。
