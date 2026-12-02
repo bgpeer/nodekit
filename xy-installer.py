@@ -5771,13 +5771,16 @@ def _mihomo_ts_proxy(key):
     return f'  - {{name: "{_TS_NAME}", type: tailscale, auth-key: "{key}", udp: true}}'
 
 def _mihomo_tailscale(tpl, key):
-    """mihomo：有存的 auth key 才调——插两条 tailnet 规则、把各组的 exclude-type 补上 tailscale。
+    """mihomo：有存的 auth key 才调——插两条 tailnet 规则、只给测速组的 exclude-type 补上 tailscale。
        没 key 调用方就不调；调了但模板里没有 rules: 段也原样返回。
        规则插在 RULE-SET,private-ip 之前：Loyalsoldier 的 private 含 100.64.0.0/10，
        插在它后面 tailnet 的 IP 就被判直连了。没有 private-ip 行的模板就插 MATCH 之前，
        再没有就插 rules: 段顶（同 _mihomo_direct_ip 的兜底）。
-       exclude-type 只补值里还没有 tailscale 的：include-all 的组不把这个节点扫进去
-       （用户真想用可以在组里 proxies: ["Tailscale"] 显式点名，那不受 exclude-type 影响）；
+       exclude-type 只补测速组（type: url-test 的行，如 &URLTEST_COMMON、&COUNTRY_COMMON）：
+       随机测速组不把这个节点拿去测速；手动 select 分组共用的 &AUTO_COMMON 不动，
+       exclude-type 还是 direct，靠 include-all 把 Tailscale 节点扫进去（面板上能看到、
+       能手动点）。anchor 是 flow 式单行（type 和 exclude-type 同一行）；block 式写法
+       的组，type: url-test 单独一行，后面跟着的 exclude-type 属于同一组，也补。
        补的是生成出来的那份配置，用户模板一个字不动。"""
     if not key or "rules:" not in tpl:
         return tpl
@@ -5799,7 +5802,21 @@ def _mihomo_tailscale(tpl, key):
     def _add_ts(m):
         head, val, tail = m.group(1), m.group(2), m.group(3)
         return head + val + "|tailscale" + tail if "tailscale" not in val else m.group(0)
-    return re.sub(r"(?m)(exclude-type:[ \t]*['\"]?)([A-Za-z0-9_|]+)(['\"]?)", _add_ts, tpl)
+    ex = r"(exclude-type:[ \t]*['\"]?)([A-Za-z0-9_|]+)(['\"]?)"
+    out = []
+    urltest = False          # 上一行是不是 block 式测速组的 type: url-test
+    for line in tpl.split("\n"):
+        if "url-test" in line:
+            out.append(re.sub(ex, _add_ts, line))
+            urltest = "exclude-type" not in line
+            continue
+        if re.match(r"[ \t]*- ", line):
+            urltest = False
+        if urltest and "exclude-type" in line:
+            out.append(re.sub(ex, _add_ts, line))
+            continue
+        out.append(line)
+    return "\n".join(out)
 
 def _sb_tailscale(cfg):
     """sing-box：有存的 auth key 才动——endpoints 里加 tailscale endpoint，

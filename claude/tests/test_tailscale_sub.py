@@ -91,8 +91,12 @@ check("mihomo：tailnet 规则插在 RULE-SET,private-ip 之前（private 含 ta
 check("mihomo：MATCH 一个字没动，还是那一条、且 tailnet 规则都在它前面",
       mh.count("MATCH,") == 1
       and mh.index("IP-CIDR," + TS_CIDR + ",Tailscale,no-resolve") < mh.index("MATCH,"))
-check("mihomo：各分组的 exclude-type 补上了 tailscale（节点不被随机分组扫进去）",
-      "exclude-type: direct|tailscale" in mh)
+check("mihomo：测速组 anchor（URLTEST/COUNTRY_COMMON）的 exclude-type 补上了 tailscale",
+      re.search(r"(?m)^  - &URLTEST_COMMON \{[^\n}]*exclude-type: direct\|tailscale", mh) is not None
+      and re.search(r"(?m)^  - &COUNTRY_COMMON \{[^\n}]*exclude-type: direct\|tailscale", mh) is not None)
+check("mihomo：手动分组共用的 AUTO_COMMON 不动，exclude-type 还是 direct（Tailscale 靠 include-all 扫进去）",
+      re.search(r"(?m)^  - &AUTO_COMMON \{[^\n}]*exclude-type: direct,", mh) is not None
+      and "tailscale" not in re.search(r"(?m)^  - &AUTO_COMMON \{[^\n}]*\}", mh).group(0))
 if yaml:
     cy = yaml.safe_load(mh)
     px = [p for p in cy["proxies"] if p.get("type") == "tailscale"]
@@ -101,6 +105,12 @@ if yaml:
           and px[0].get("udp") is True)
     check("mihomo：没有分组把 Tailscale 点名进 proxies（只靠 exclude-type 拦）",
           not any("Tailscale" in (g.get("proxies") or []) for g in cy.get("proxy-groups", [])))
+    grps = {g.get("name"): g for g in cy.get("proxy-groups", [])}
+    check("mihomo：手动 select 分组（全球加速）展开后 exclude-type 还是 direct、include-all 开着（Tailscale 扫得进去）",
+          grps["🌍全球加速"].get("exclude-type") == "direct"
+          and grps["🌍全球加速"].get("include-all") is True)
+    check("mihomo：测速组（全部随机）展开后 exclude-type 带 tailscale（不拿它测速）",
+          grps["♻️全部随机"].get("exclude-type") == "direct|tailscale")
     check("mihomo：没有 exit-node（这一版不设）",
           not any("exit-node" in p for p in cy["proxies"]))
 check("mihomo：再生成一次不叠加（规则、节点都不重复）",
@@ -189,9 +199,24 @@ check("mihomo 助手：MATCH 也没有就插 rules: 段顶",
 t_no_rules = "proxies:\n  - _NOD_\n"
 check("mihomo 助手：没有 rules: 段就原样返回", x._mihomo_tailscale(t_no_rules, FAKE_KEY) == t_no_rules)
 check("mihomo 助手：没 key 原样返回", x._mihomo_tailscale(t_priv, "") == t_priv)
-check("mihomo 助手：exclude-type 已经有 tailscale 就不再补（小写 tailscale 只出现一次）",
-      x._mihomo_tailscale("rules:\n  - MATCH,DIRECT\nproxy-groups:\n  - name: x\n    exclude-type: direct|tailscale\n",
+check("mihomo 助手：测速组 exclude-type 已经有 tailscale 就不再补（小写 tailscale 只出现一次）",
+      x._mihomo_tailscale("rules:\n  - MATCH,DIRECT\nproxy-groups:\n  - {name: x, type: url-test, include-all: true, exclude-type: direct|tailscale}\n",
                           FAKE_KEY).count("tailscale") == 1)
+t_flow = ("rules:\n  - MATCH,DIRECT\npg-anchor:\n"
+          "  - &URLTEST_COMMON {type: url-test, include-all: true, exclude-type: direct}\n"
+          "  - &COUNTRY_COMMON {type: url-test, include-all: true, exclude-type: direct}\n"
+          "  - &AUTO_COMMON {include-all: true, exclude-type: direct, filter: \".*\"}\n")
+r = x._mihomo_tailscale(t_flow, FAKE_KEY)
+check("mihomo 助手：flow 式 anchor 只补两处测速组，AUTO_COMMON 不动",
+      r.count("exclude-type: direct|tailscale") == 2
+      and "exclude-type: direct, filter" in r)
+t_block = ("rules:\n  - MATCH,DIRECT\nproxy-groups:\n"
+           "  - name: 全部随机\n    type: url-test\n    include-all: true\n    exclude-type: direct\n"
+           "  - name: 全球加速\n    type: select\n    include-all: true\n    exclude-type: direct\n")
+r = x._mihomo_tailscale(t_block, FAKE_KEY)
+check("mihomo 助手：block 式写法也只补测速组（type: url-test 下面那行的 exclude-type），select 组不动",
+      r.count("exclude-type: direct|tailscale") == 1
+      and "name: 全球加速\n    type: select\n    include-all: true\n    exclude-type: direct\n" in r)
 cfg = {"outbounds": [], "route": {"rules": [{"ip_is_private": True, "outbound": "🎯直连"}]}}
 open(x.TS_KEY_FILE, "w").write(FAKE_KEY + "\n")
 x._sb_tailscale(cfg)
