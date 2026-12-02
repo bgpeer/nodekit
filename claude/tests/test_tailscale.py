@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""菜单 18 → 虚拟组网 → 2 Tailscale 组网：装 / 加入网络 / 状态 / 退出登录 / 卸载，
+"""菜单 18 → 虚拟组网 → 2 Tailscale 组网：装 / 加入网络 / 状态 / 退出登录 / 卸载 / 出口节点，
   全程不碰真服务、不联网。auth key 只在内存里走一趟，绝不进命令行、配置和日志。
   用到的 IP 全是首段一位数的占位（1.2.3.4 / 5.6.7.8），安装脚本地址只从模块
   常量里读（不写字面 URL），免得 test_claude_folder.py 当成安装人信息拦下来。
@@ -16,10 +16,12 @@ tmp = tempfile.mkdtemp()
 ts.BGP_DIR = tmp
 ts.TS_CONF = f"{tmp}/tailscale.conf"
 ts.TS_KEY_TMP = f"{tmp}/.ts-authkey"
+ts.TS_SYSCTL = f"{tmp}/99-tailscale.conf"
 
 CALLS = []
 INSTALLED = {"v": False}
 LOGGED_IN = {"v": False}
+EXIT_NODE = {"v": False}
 CURL_FAIL = {"mode": "ok"}            # ok：curl 成功建文件；fail：curl 报错；empty：curl 没报错但只留空文件
 STATUS_JSON = {"text": "", "fail": False}
 KEYFILE_MODE = {"mode": None}
@@ -52,6 +54,9 @@ def fake_sh(cmd, check=False):
         if not key.startswith("tskey-auth-"):
             raise RuntimeError("invalid authkey")
         LOGGED_IN["v"] = True
+        return ""
+    if cmd.startswith("tailscale up --advertise-exit-node"):
+        EXIT_NODE["v"] = not cmd.rstrip().endswith("=false")
         return ""
     if cmd.startswith("tailscale logout"):
         LOGGED_IN["v"] = False
@@ -133,8 +138,8 @@ check("对端解析：在线离线分得清，IP 主机名系统都对",
 STATUS_JSON["text"] = "not json"
 check("对端解析：JSON 坏了就当没拿到，不报错", ts._peers() is None)
 STATUS_JSON["text"] = PEERS
-check("版本号是 1.0.2（改了就升最后一位），ensure_remote_script 认得 VERSION 这一行",
-      ts.VERSION == "1.0.2"
+check("版本号是 1.0.3（改了就升最后一位），ensure_remote_script 认得 VERSION 这一行",
+      ts.VERSION == "1.0.3"
       and re.search(r'^(?:SCRIPT_VERSION|VERSION)\s*=\s*"([^"]+)"',
                     open(os.path.join(ROOT, "tailscale.py"), encoding="utf-8").read(), re.M).group(1) == ts.VERSION)
 
@@ -321,5 +326,59 @@ check("README 和文档都挂上了",
       "docs/18-tailscale.md" in readme and "docs/18-vnet.md" in readme
       and os.path.exists(doc) and os.path.exists(vnet_doc)
       and "auth key" in open(doc, encoding="utf-8").read())
+
+print("七、出口节点")
+INSTALLED["v"] = True
+LOGGED_IN["v"] = False
+EXIT_NODE["v"] = False
+try:
+    os.remove(ts.TS_CONF)
+except OSError:
+    pass
+r, out = run(ts.exit_node)
+check("出口节点：没加入先提示去跑 2，不跑 tailscale up",
+      "先跑 2 加入网络" in out and not any("advertise-exit-node" in c for c in CALLS))
+INSTALLED["v"] = False
+r, out = run(ts.exit_node)
+check("出口节点：没安装先跑 1，不跑 tailscale up",
+      "先跑 1 安装" in out and not any("advertise-exit-node" in c for c in CALLS))
+INSTALLED["v"] = True
+LOGGED_IN["v"] = True
+ts._conf_save({"tailscale_ip": "1.2.3.4", "hostname": "testhost"})
+r, out = run(ts.exit_node)
+check("出口节点：开启跑 tailscale up --advertise-exit-node，配置记了 on、IP 和主机名还在",
+      EXIT_NODE["v"] and any(c == "tailscale up --advertise-exit-node" for c in CALLS)
+      and ts._conf_load().get("exit_node") == "on"
+      and ts._conf_load().get("tailscale_ip") == "1.2.3.4"
+      and ts._conf_load().get("hostname") == "testhost")
+check("出口节点：开启先开了 IP 转发（sysctl 文件落盘 + 生效命令跑了）",
+      os.path.exists(ts.TS_SYSCTL) and "net.ipv4.ip_forward = 1" in open(ts.TS_SYSCTL, encoding="utf-8").read()
+      and "net.ipv6.conf.all.forwarding = 1" in open(ts.TS_SYSCTL, encoding="utf-8").read()
+      and any(c.startswith("sysctl -p ") for c in CALLS)
+      and any(c.startswith("sysctl -w ") for c in CALLS))
+check("出口节点：开完印了控制台批准步骤和手机端选法",
+      "Edit route settings" in out and "Use as exit node" in out and "Exit Node" in out)
+r, out = run(ts.exit_node, "n")
+check("出口节点：开着时打 n，什么都没动",
+      EXIT_NODE["v"] and ts._conf_load().get("exit_node") == "on"
+      and not any("advertise-exit-node=false" in c for c in CALLS))
+r, out = run(ts.exit_node, "y")
+check("出口节点：打 y 关掉，跑 --advertise-exit-node=false，配置记了 off",
+      not EXIT_NODE["v"] and any(c == "tailscale up --advertise-exit-node=false" for c in CALLS)
+      and ts._conf_load().get("exit_node") == "off")
+r, out = run(ts.status)
+check("状态：出口节点关着也印出来", "出口节点" in out and "关着" in out)
+ts._conf_save({"tailscale_ip": "1.2.3.4", "hostname": "testhost", "exit_node": "on"})
+r, out = run(ts.status)
+check("状态：出口节点开着印开着", "出口节点" in out and "开着" in out)
+r, out = run(ts.menu, "6", "n", "0")
+check("菜单：6 进出口节点，当前值印开着；打 n 取消、0 返回",
+      "出口节点" in out and "开着" in out and r is None)
+ts._conf_save({"tailscale_ip": "1.2.3.4", "hostname": "testhost", "exit_node": "on"})
+r, out = run(ts.logout, "y")
+check("退出登录：配置连出口节点状态一起删了", not os.path.exists(ts.TS_CONF))
+check("文档：出口节点写进去了（开/关、控制台批准、手机端选法）",
+      "出口节点" in open(doc, encoding="utf-8").read()
+      and "Use as exit node" in open(doc, encoding="utf-8").read())
 
 print("\nALL PASS" if not bad else f"\nFAIL {bad}"); sys.exit(1 if bad else 0)

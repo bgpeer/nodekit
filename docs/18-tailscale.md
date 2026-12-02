@@ -15,5 +15,8 @@
 - **`3 状态`** —— 客户端版本、本机 Tailscale IP 和主机名，再加对端表（在线 / 离线）。对端是空的说明别的机器还没加进来。
 - **`4 退出登录`** —— 这台机器离开 tailnet，内网 IP 收回，别的机器就连不上它了。默认选否。
 - **`5 卸载 Tailscale`** —— 退出登录，客户端和节点身份一起删，内网就断了。默认选否。
+- **`6 出口节点`** —— 这台 VPS 当出口，别的设备流量走它出去。先跑 2 加入网络才能开；开的时候先开 IP 转发（`net.ipv4.ip_forward` / `net.ipv6.conf.all.forwarding`，写进 `/etc/sysctl.d/99-tailscale.conf`），再 `tailscale up --advertise-exit-node`。
+  - 光 advertise 还不够：控制台 → 设备管理 → 这台机器 → Edit route settings → 勾选 Use as exit node → 保存，批了才能用。
+  - 手机端：Tailscale App → Exit Node → 选这台机器。关掉：在用它当出口的设备会断网，要确认。状态记在 `/etc/bgpeer/tailscale.conf` 里，退出登录 / 卸载时一起清掉。
 
 手机 / 电脑上也装 Tailscale、登同一个账号，就进同一个网了。控制台 → 设备管理 里能看到每一台机器。
