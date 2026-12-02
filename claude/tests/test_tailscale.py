@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""菜单 18 → 虚拟组网 → 2 Tailscale 组网：装 / 加入网络 / 状态 / 退出登录 / 卸载，
+  全程不碰真服务、不联网。auth key 只在内存里走一趟，绝不进命令行、配置和日志。
+  用到的 IP 全是首段一位数的占位（1.2.3.4 / 5.6.7.8），安装脚本地址只从模块
+  常量里读（不写字面 URL），免得 test_claude_folder.py 当成安装人信息拦下来。
+"""
+import os, re, io, sys, json, shutil, tempfile, contextlib, importlib.util
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+spec = importlib.util.spec_from_file_location("ts", os.path.join(ROOT, "tailscale.py"))
+ts = importlib.util.module_from_spec(spec); spec.loader.exec_module(ts)
+bad = 0
+def check(l, ok):
+    global bad; bad += not ok; print(("  ✔ " if ok else "  ✖ ") + l)
+
+tmp = tempfile.mkdtemp()
+ts.BGP_DIR = tmp
+ts.TS_CONF = f"{tmp}/tailscale.conf"
+ts.TS_KEY_TMP = f"{tmp}/.ts-authkey"
+
+CALLS = []
+INSTALLED = {"v": False}
+LOGGED_IN = {"v": False}
+CURL_FAIL = {"mode": "ok"}            # ok：curl 成功建文件；fail：curl 报错；empty：curl 没报错但只留空文件
+STATUS_JSON = {"text": "", "fail": False}
+KEYFILE_MODE = {"mode": None}
+_real_which = shutil.which
+def fake_which(cmd):
+    if cmd == "tailscale":
+        return "/usr/bin/tailscale" if INSTALLED["v"] else None
+    return _real_which(cmd)
+ts.shutil.which = fake_which
+def fake_sh(cmd, check=False):
+    CALLS.append(cmd)
+    if cmd.startswith("curl "):
+        if CURL_FAIL["mode"] == "fail":
+            raise RuntimeError("curl: (7) Failed to connect")   # 真 sh(check=True) 就是这么抛的
+        m = re.search(r"-o (\S+)", cmd)
+        if m:
+            with open(m.group(1), "wb") as f:
+                if CURL_FAIL["mode"] == "ok":
+                    f.write(b"#!/bin/sh\necho fake-install")
+        return ""
+    if cmd.startswith("sh /tmp/tailscale-install.sh"):
+        INSTALLED["v"] = True
+        return ""
+    if cmd.startswith("tailscale up --auth-key=file:"):
+        try:
+            KEYFILE_MODE["mode"] = os.stat(ts.TS_KEY_TMP).st_mode & 0o777
+            key = open(ts.TS_KEY_TMP, encoding="utf-8").read().strip()
+        except OSError:
+            key = ""
+        if not key.startswith("tskey-auth-"):
+            raise RuntimeError("invalid authkey")
+        LOGGED_IN["v"] = True
+        return ""
+    if cmd.startswith("tailscale logout"):
+        LOGGED_IN["v"] = False
+        return ""
+    if cmd.startswith("rm -f "):
+        for p in cmd.split()[2:]:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+        return ""
+    if cmd.startswith("rm -rf /var/lib/tailscale"):
+        return ""
+    if cmd == "tailscale status":
+        return "1.2.3.4  self  user@  linux  -" if LOGGED_IN["v"] else ""
+    if "remove -y tailscale" in cmd or cmd.startswith("apk del tailscale"):
+        INSTALLED["v"] = False
+        return ""
+    return ""
+def fake_sh_rc(cmd):
+    CALLS.append(cmd)
+    if cmd == "tailscale version":
+        return (0, "tailscale version 1.1.1") if INSTALLED["v"] else (1, "")
+    if cmd == "tailscale ip -4":
+        return (0, "1.2.3.4") if LOGGED_IN["v"] else (1, "")
+    if cmd == "tailscale status --json":
+        if STATUS_JSON["fail"] or not LOGGED_IN["v"]:
+            return (1, "")
+        return (0, STATUS_JSON["text"])
+    if cmd == "tailscale status":
+        return (0, "1.2.3.4  self  user@  linux  -") if LOGGED_IN["v"] else (1, "")
+    return (0, "")
+ts.sh = fake_sh
+ts._sh_rc = fake_sh_rc
+ts.time.sleep = lambda s: None
+ts.socket.gethostname = lambda: "testhost"
+ts._fetch = lambda *a, **k: None
+
+KEYS = []
+ts.getpass.getpass = lambda *a, **k: KEYS.pop(0) if KEYS else ""
+ANS = []
+def ask(p=""):
+    print(p, end="")
+    if not ANS:
+        raise AssertionError("还在问：答案没给够")
+    return ANS.pop(0)
+ts._ask = ask
+def run(f, *answers, **kw):
+    ANS[:] = list(answers)
+    if "keys" in kw:
+        KEYS[:] = list(kw["keys"])
+    CALLS.clear()
+    b = io.StringIO()
+    with contextlib.redirect_stdout(b):
+        r = f()
+    return r, b.getvalue()
+
+# 真机上 tailscale status --json 的形状：Self 是本机，Peer 是字典（key 是节点公钥）；
+# 每台对端带 TailscaleIPs / HostName / OS / Online。这里就照这个样子造。
+PEERS = ('{"Self": {"HostName": "testhost", "TailscaleIPs": ["1.2.3.4"]}, '
+         '"Peer": {"k1": {"HostName": "peer1", "OS": "linux", "Online": true, '
+         '"TailscaleIPs": ["5.6.7.8"]}, '
+         '"k2": {"HostName": "peer2", "OS": "windows", "Online": false, '
+         '"TailscaleIPs": ["5.6.7.9"]}}}')
+STATUS_JSON["text"] = PEERS
+
+print("一、纯函数：key 校验、状态解析、版本号")
+check("安装脚本地址：官方 install.sh（从模块常量读，不写字面 URL）",
+      ts.TS_INSTALL_URL.startswith("https://") and ts.TS_INSTALL_URL.endswith("/install.sh"))
+check("auth key 校验：tskey-auth- 开头、够长、不带空白才行",
+      ts._valid_authkey("tskey-auth-abcdefgh1234567890")
+      and not ts._valid_authkey("tskey-api-abcdefgh1234567890")
+      and not ts._valid_authkey("tskey-auth-short")
+      and not ts._valid_authkey("tskey-auth-has space 123456")
+      and not ts._valid_authkey(""))
+check("对端解析：在线离线分得清，IP 主机名系统都对",
+      (lambda ps: len(ps) == 2 and ps[0]["ip"] == "5.6.7.8"
+       and ps[0]["hostname"] == "peer1" and ps[0]["online"] is True
+       and ps[1]["online"] is False)(ts._peers(json.loads(PEERS))))
+STATUS_JSON["text"] = "not json"
+check("对端解析：JSON 坏了就当没拿到，不报错", ts._peers() is None)
+STATUS_JSON["text"] = PEERS
+check("版本号是 1.0.0 起，ensure_remote_script 认得 VERSION 这一行",
+      tuple(map(int, ts.VERSION.split("."))) >= (1, 0, 0)
+      and re.search(r'^(?:SCRIPT_VERSION|VERSION)\s*=\s*"([^"]+)"',
+                    open(os.path.join(ROOT, "tailscale.py"), encoding="utf-8").read(), re.M).group(1) == ts.VERSION)
+
+print("二、配置存盘（0600，不含 key）")
+ts._conf_save({"tailscale_ip": "1.2.3.4", "hostname": "testhost"})
+check("配置存盘是 0600", (os.stat(ts.TS_CONF).st_mode & 0o777) == 0o600)
+check("配置读回来一字不差", ts._conf_load() == {"tailscale_ip": "1.2.3.4", "hostname": "testhost"})
+check("配置里没有 key 的位置（只记 IP 和主机名）",
+      "key" not in open(ts.TS_CONF, encoding="utf-8").read().lower())
+
+print("三、安装")
+INSTALLED["v"] = False
+r, out = run(ts.install)
+check("装完 tailscale 命令就有了，装的时候按顺序：下载脚本 → 跑脚本 → 校版本",
+      INSTALLED["v"] and any("curl " in c and "install.sh" in c for c in CALLS)
+      and any(c.startswith("sh /tmp/tailscale-install.sh") for c in CALLS)
+      and "装好了" in out and "1.1.1" in out)
+CALLS.clear()
+r, out = run(ts.install)
+check("已装：不再下载", not any("curl " in c for c in CALLS) and "已装" in out)
+INSTALLED["v"] = False
+CURL_FAIL["mode"] = "fail"
+ts._fetch = lambda *a, **k: b"#!/bin/sh\necho fake-install"
+CALLS.clear()
+r, out = run(ts.install)
+check("curl 失败：走 urllib 兜底，照样装上",
+      INSTALLED["v"] and any("curl " in c for c in CALLS))
+INSTALLED["v"] = False
+CURL_FAIL["mode"] = "empty"
+r, out = run(ts.install)
+check("curl 没报错但只留空文件：同样走兜底，不当成下好了", INSTALLED["v"])
+INSTALLED["v"] = False
+CURL_FAIL["mode"] = "fail"
+ts._fetch = lambda *a, **k: None
+try:
+    run(ts.install)
+    dl_ok = False
+except RuntimeError as e:
+    dl_ok = "下载安装脚本失败" in str(e)
+check("两个都失败：报错，不静默返回", dl_ok and not INSTALLED["v"])
+CURL_FAIL["mode"] = "ok"
+ts._fetch = lambda *a, **k: None
+INSTALLED["v"] = True
+
+print("四、加入网络")
+LOGGED_IN["v"] = False
+try:
+    os.remove(ts.TS_CONF)
+except OSError:
+    pass
+r, out = run(ts.join, keys=["tskey-auth-abcdefgh1234567890"])
+check("加入成功：调的是 --auth-key=file:，命令行里一个 key 字符都没有",
+      LOGGED_IN["v"]
+      and any(c.startswith("tailscale up --auth-key=file:") for c in CALLS)
+      and not any("tskey-auth-" in c for c in CALLS)
+      and "已加入网络" in out and "1.2.3.4" in out)
+check("传 key 的临时文件：0600，跑完立刻删了",
+      KEYFILE_MODE["mode"] == 0o600 and not os.path.exists(ts.TS_KEY_TMP))
+check("加入成功：配置记了本机 IP 和主机名、是 0600，里面没有 key",
+      ts._conf_load().get("tailscale_ip") == "1.2.3.4"
+      and (os.stat(ts.TS_CONF).st_mode & 0o777) == 0o600
+      and "tskey-auth-" not in open(ts.TS_CONF, encoding="utf-8").read())
+r, out = run(ts.join, keys=["tskey-auth-abcdefgh1234567890"])
+check("已经在网络里：不再重复加，提示先退出登录",
+      "已在网络里" in out and not any("tailscale up" in c for c in CALLS))
+LOGGED_IN["v"] = False
+try:
+    os.remove(ts.TS_CONF)
+except OSError:
+    pass
+r, out = run(ts.join, keys=[""])
+check("key 空着：取消，什么都没动", not LOGGED_IN["v"] and "已取消" in out)
+r, out = run(ts.join, keys=["tskey-api-abcdefgh1234567890"])
+check("粘了 API key：拦下来，说这是调接口用的、登录不了",
+      not LOGGED_IN["v"] and "API key" in out and not any("tailscale up" in c for c in CALLS))
+r, out = run(ts.join, keys=["bad-key"])
+check("key 不对：拦下来，不跑 tailscale up",
+      not LOGGED_IN["v"] and "key 不对" in out and not any("tailscale up" in c for c in CALLS))
+INSTALLED["v"] = False
+r, out = run(ts.join, keys=["tskey-auth-abcdefgh1234567890"])
+check("没安装：先跑 1 安装，不问 key", "先跑 1 安装" in out and KEYS == ["tskey-auth-abcdefgh1234567890"])
+INSTALLED["v"] = True
+
+print("五、状态 / 退出登录 / 卸载")
+LOGGED_IN["v"] = True
+r, out = run(ts.status)
+check("状态：印出本机 IP、主机名、对端表（在线离线都有）",
+      "已加入网络" in out and "1.2.3.4" in out and "testhost" in out
+      and "peer1" in out and "5.6.7.8" in out and "在线" in out
+      and "peer2" in out and "离线" in out)
+STATUS_JSON["fail"] = True
+r, out = run(ts.status)
+check("状态：JSON 拿不到就走纯文本 tailscale status 兜底",
+      "1.2.3.4" in out and "self" in out)
+STATUS_JSON["fail"] = False
+LOGGED_IN["v"] = False
+r, out = run(ts.status)
+check("没加入：写未加入网络，不印对端表", "未加入网络" in out and "peer1" not in out)
+INSTALLED["v"] = False
+r, out = run(ts.status)
+check("没安装：说先跑 1 安装", "先跑 1 安装" in out)
+INSTALLED["v"] = True
+LOGGED_IN["v"] = True
+ts._conf_save({"tailscale_ip": "1.2.3.4", "hostname": "testhost"})
+r, out = run(ts.logout, "n")
+check("退出登录打 n：什么都没动", LOGGED_IN["v"] and os.path.exists(ts.TS_CONF))
+r, out = run(ts.logout, "y")
+check("退出登录打 y：登出了，配置也删了",
+      not LOGGED_IN["v"] and not os.path.exists(ts.TS_CONF) and "已退出登录" in out)
+r, out = run(ts.logout)
+check("没登录还退：说没在网络里", "没在网络里" in out)
+INSTALLED["v"] = False
+try:
+    os.remove(ts.TS_CONF)
+except OSError:
+    pass
+r, out = run(ts.logout)
+check("没装还退：说不用退", "不用退" in out)
+INSTALLED["v"] = True
+LOGGED_IN["v"] = True
+ts._conf_save({"tailscale_ip": "1.2.3.4", "hostname": "testhost"})
+r, out = run(ts.uninstall, "n")
+check("卸载打 n：什么都没动",
+      INSTALLED["v"] and LOGGED_IN["v"] and os.path.exists(ts.TS_CONF)
+      and not any("remove -y tailscale" in c or "apk del tailscale" in c for c in CALLS))
+r, out = run(ts.uninstall, "y")
+check("卸载打 y：登出、包卸掉、配置删掉",
+      not INSTALLED["v"] and not LOGGED_IN["v"] and not os.path.exists(ts.TS_CONF)
+      and any("logout" in c for c in CALLS)
+      and any("remove -y tailscale" in c or "apk del tailscale" in c for c in CALLS)
+      and "已卸载" in out)
+INSTALLED["v"] = True
+r, out = run(lambda: ts.uninstall(assume_yes=True))
+check("卸载 --yes：不问就卸", not INSTALLED["v"] and "已卸载" in out)
+r, out = run(ts.uninstall)
+check("没装还卸：说不用卸", "不用卸" in out)
+
+print("六、菜单循环 + 接线")
+INSTALLED["v"] = True
+LOGGED_IN["v"] = True
+ts._conf_save({"tailscale_ip": "1.2.3.4", "hostname": "testhost"})
+r, out = run(ts.menu, "3", "0")
+check("菜单：3 看状态，0 返回，不报错", "状态" in out and r is None)
+r, out = run(ts.menu, "0")
+check("菜单顶上：已加入就带本机 IP", "已加入 1.2.3.4" in out)
+LOGGED_IN["v"] = False
+r, out = run(ts.menu, "0")
+check("菜单顶上：没加入就写未加入网络", "未加入网络" in out)
+LOGGED_IN["v"] = True
+r, out = run(ts.menu, "9", "0")
+check("菜单：打了没有的编号，接着问，0 才回", r is None)
+xy = open(os.path.join(ROOT, "xy-installer.py"), encoding="utf-8").read()
+check("主菜单接上了 18 号入口（虚拟组网子菜单）",
+      "18. 虚拟组网" in xy and 'elif c == "18":  vnet_menu()' in xy
+      and "TAILSCALE_URL" in xy and "def tailscale_menu" in xy
+      and "def vnet_menu" in xy
+      and 'if c == "1":   easytier_menu(); return' in xy
+      and 'elif c == "2": tailscale_menu(); return' in xy)
+readme = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
+doc = os.path.join(ROOT, "docs", "18-tailscale.md")
+vnet_doc = os.path.join(ROOT, "docs", "18-vnet.md")
+check("README 和文档都挂上了",
+      "docs/18-tailscale.md" in readme and "docs/18-vnet.md" in readme
+      and os.path.exists(doc) and os.path.exists(vnet_doc)
+      and "auth key" in open(doc, encoding="utf-8").read())
+
+print("\nALL PASS" if not bad else f"\nFAIL {bad}"); sys.exit(1 if bad else 0)
