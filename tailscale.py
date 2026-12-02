@@ -17,12 +17,14 @@
 #   - 节点自己的身份（/var/lib/tailscale）是 tailscaled 自己管的；本脚本只在
 #     /etc/bgpeer/tailscale.conf（0600）记已加入的本机 IP、主机名和出口节点开关
 #     （不含 key），退出登录 / 卸载时一起删。
-#   - 出口节点是开关：开先开 IP 转发、再 tailscale up --advertise-exit-node；
-#     光 advertise 还不够，控制台里要批一下（设备管理 → 这台机器 → Edit route
-#     settings → 勾 Use as exit node → 保存），手机再在 App 里选它当出口。
+#   - 出口节点默认开：加入网络成功就顺手开（先开 IP 转发、再 tailscale up
+#     --advertise-exit-node），不用再单独跑 6；开不起来只报一声，不影响加入，
+#     6 号开关留着，能关也能再开。光 advertise 还不够，控制台里要批一下
+#     （设备管理 → 这台机器 → Edit route settings → 勾 Use as exit node →
+#     保存），手机再在 App 里选它当出口。
 import os, re, sys, json, shlex, socket, shutil, subprocess, urllib.request, time
 
-VERSION = "1.0.3"                         # 脚本版本号：改了只动最后一位（跟 net-optimize.py 一个规矩）；
+VERSION = "1.0.4"                         # 脚本版本号：改了只动最后一位（跟 net-optimize.py 一个规矩）；
                                           # ensure_remote_script 靠它认新旧，不升不降。
 BGP_DIR = "/etc/bgpeer"
 TS_CONF = BGP_DIR + "/tailscale.conf"     # 已加入的本机 IP / 主机名 / 出口节点开关（0600，不含 key）
@@ -341,8 +343,16 @@ def join():
         raise RuntimeError("加入看着是成了，但拿不到本机 Tailscale IP：跑 3 状态看一眼。")
     st = _status_json() or {}
     hostname = (st.get("Self") or {}).get("HostName") or socket.gethostname()
-    _conf_save({"tailscale_ip": ip, "hostname": hostname})
+    cfg = {"tailscale_ip": ip, "hostname": hostname}
     print(f"  ✔ 已加入网络（本机 Tailscale IP {ip}）")
+    ok, err = _advertise_exit_node(cfg)   # 默认开出口节点：开不起来只报一声，不影响已加入
+    if ok:
+        print("  ✔ 出口节点已默认开启（advertise 出去了）")
+        _exit_approval_lines()
+    else:
+        print("  " + _hl("1;31", "出口节点没默认开起来（加入网络本身是好的）：") + err[:200])
+        ui_tip("跑 6 出口节点再开一次")
+    _conf_save(cfg)
     ui_tip("控制台 → 设备管理 里能看到这台机器；手机也装 Tailscale、登同一个账号就进同一个网")
 
 # ── 出口节点 ────────────────────────────────────────────────────────────────
@@ -366,6 +376,24 @@ def _exit_conf_refresh(cfg):
         st = _status_json() or {}
         cfg["hostname"] = (st.get("Self") or {}).get("HostName") or socket.gethostname()
     return cfg
+
+def _advertise_exit_node(cfg):
+    """开出口节点：先开 IP 转发，再 tailscale up --advertise-exit-node。
+       返回 (True, "")；开不起来返回 (False, 原因)，配置里记 off。
+       6 号开关开失败要报错、加入网络时默认开失败只报一声，调用方自己定。"""
+    _enable_forwarding()
+    try:
+        sh("tailscale up --advertise-exit-node", check=True)
+    except RuntimeError as e:
+        cfg["exit_node"] = "off"
+        return False, str(e)
+    cfg["exit_node"] = "on"
+    return True, ""
+
+def _exit_approval_lines():
+    """开完出口节点都要印的两行：控制台批准 + 手机端选法。"""
+    print("  还差一步：控制台 → 设备管理 → 这台机器 → Edit route settings → 勾选 Use as exit node → 保存，批了才能用")
+    ui_tip("手机端：Tailscale App → Exit Node → 选这台机器，手机流量就走这台 VPS 出去了")
 
 def exit_node():
     """出口节点开关：这台 VPS 当出口，别的设备流量走它出去。
@@ -396,17 +424,13 @@ def exit_node():
         print("  ✔ 出口节点已关掉")
         return
     print("  当前状态：关着")
-    _enable_forwarding()
-    try:
-        sh("tailscale up --advertise-exit-node", check=True)
-    except RuntimeError as e:
-        raise RuntimeError("开出口节点失败了：\n" + str(e)[:500]
+    ok, err = _advertise_exit_node(cfg)
+    if not ok:
+        raise RuntimeError("开出口节点失败了：\n" + err[:500]
                            + "\n    转发没开？sysctl net.ipv4.ip_forward 看一眼是不是 1")
-    cfg["exit_node"] = "on"
     _conf_save(_exit_conf_refresh(cfg))
     print("  ✔ 出口节点已开（advertise 出去了）")
-    print("  还差一步：控制台 → 设备管理 → 这台机器 → Edit route settings → 勾选 Use as exit node → 保存，批了才能用")
-    ui_tip("手机端：Tailscale App → Exit Node → 选这台机器，手机流量就走这台 VPS 出去了")
+    _exit_approval_lines()
 
 def status():
     """这一屏：本机状态 + 对端表。key 不在这里，印不出来，也不用印。"""
@@ -502,7 +526,7 @@ def menu():
         ui_line()
         exit_cur = ("开着" if _conf_load().get("exit_node") == "on" else "关着") if ip else "未加入"
         ui_items([(1, "安装 Tailscale", None),
-                  (2, "加入网络", ("已加入 " + ip) if ip else "未加入"),
+                  (2, "加入网络（默认开启出口节点）", ("已加入 " + ip) if ip else "未加入"),
                   (3, "状态", None),
                   (4, "退出登录", None),
                   (5, "卸载 Tailscale", None),

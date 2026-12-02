@@ -22,6 +22,7 @@ CALLS = []
 INSTALLED = {"v": False}
 LOGGED_IN = {"v": False}
 EXIT_NODE = {"v": False}
+ADVERTISE_FAIL = {"v": False}     # 只在“加入时默认开出口节点失败”那一项里打开：advertise 报错
 CURL_FAIL = {"mode": "ok"}            # ok：curl 成功建文件；fail：curl 报错；empty：curl 没报错但只留空文件
 STATUS_JSON = {"text": "", "fail": False}
 KEYFILE_MODE = {"mode": None}
@@ -56,6 +57,8 @@ def fake_sh(cmd, check=False):
         LOGGED_IN["v"] = True
         return ""
     if cmd.startswith("tailscale up --advertise-exit-node"):
+        if ADVERTISE_FAIL["v"] and not cmd.rstrip().endswith("=false"):
+            raise RuntimeError("advertise failed")
         EXIT_NODE["v"] = not cmd.rstrip().endswith("=false")
         return ""
     if cmd.startswith("tailscale logout"):
@@ -138,8 +141,8 @@ check("对端解析：在线离线分得清，IP 主机名系统都对",
 STATUS_JSON["text"] = "not json"
 check("对端解析：JSON 坏了就当没拿到，不报错", ts._peers() is None)
 STATUS_JSON["text"] = PEERS
-check("版本号是 1.0.3（改了就升最后一位），ensure_remote_script 认得 VERSION 这一行",
-      ts.VERSION == "1.0.3"
+check("版本号是 1.0.4（改了就升最后一位），ensure_remote_script 认得 VERSION 这一行",
+      ts.VERSION == "1.0.4"
       and re.search(r'^(?:SCRIPT_VERSION|VERSION)\s*=\s*"([^"]+)"',
                     open(os.path.join(ROOT, "tailscale.py"), encoding="utf-8").read(), re.M).group(1) == ts.VERSION)
 
@@ -208,9 +211,31 @@ check("加入成功：配置记了本机 IP 和主机名、是 0600，里面没�
       ts._conf_load().get("tailscale_ip") == "1.2.3.4"
       and (os.stat(ts.TS_CONF).st_mode & 0o777) == 0o600
       and "tskey-auth-" not in open(ts.TS_CONF, encoding="utf-8").read())
+check("加入成功：默认开了出口节点（先开转发、再 advertise），配置记了 on",
+      EXIT_NODE["v"] and any(c == "tailscale up --advertise-exit-node" for c in CALLS)
+      and ts._conf_load().get("exit_node") == "on"
+      and os.path.exists(ts.TS_SYSCTL)
+      and "net.ipv4.ip_forward = 1" in open(ts.TS_SYSCTL, encoding="utf-8").read()
+      and any(c.startswith("sysctl -p ") for c in CALLS))
+check("加入成功：印了出口节点默认开启和控制台批准步骤",
+      "默认开启" in out and "Edit route settings" in out and "Use as exit node" in out)
 r, out = run(ts.join, keys=["tskey-auth-abcdefgh1234567890"])
 check("已经在网络里：不再重复加，提示先退出登录",
       "已在网络里" in out and not any("tailscale up" in c for c in CALLS))
+LOGGED_IN["v"] = False
+EXIT_NODE["v"] = False
+try:
+    os.remove(ts.TS_CONF)
+except OSError:
+    pass
+ADVERTISE_FAIL["v"] = True
+r, out = run(ts.join, keys=["tskey-auth-abcdefgh1234567890"])
+check("加入成功但出口节点开不起来：加入本身是好的，配置记 off，提示跑 6 再开",
+      LOGGED_IN["v"] and "已加入网络" in out
+      and not EXIT_NODE["v"] and ts._conf_load().get("exit_node") == "off"
+      and "没默认开起来" in out and "跑 6 出口节点再开一次" in out
+      and any(c == "tailscale up --advertise-exit-node" for c in CALLS))
+ADVERTISE_FAIL["v"] = False
 LOGGED_IN["v"] = False
 try:
     os.remove(ts.TS_CONF)
@@ -306,6 +331,7 @@ r, out = run(ts.menu, "3", "0")
 check("菜单：3 看状态，0 返回，不报错", "状态" in out and r is None)
 r, out = run(ts.menu, "0")
 check("菜单顶上：已加入就带本机 IP", "已加入 1.2.3.4" in out)
+check("菜单：2 号写明了默认开启出口节点", "加入网络（默认开启出口节点）" in out)
 LOGGED_IN["v"] = False
 r, out = run(ts.menu, "0")
 check("菜单顶上：没加入就写未加入网络", "未加入网络" in out)
