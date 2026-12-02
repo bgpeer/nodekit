@@ -5767,6 +5767,7 @@ def _tailscale_key():
     return k if k.startswith("tskey-auth-") and not re.search(r"\s", k) else ""
 
 _TS_NAME = "Tailscale"          # 三份配置里 Tailscale 节点 / endpoint 的名字（mihomo 的规则和 sing-box 的路由都指它）
+_SB_TS_SKIP_GROUPS = frozenset({"⛩️阿里腾讯", "🎯直连", "🤡漏网之鱼"})  # sing-box 里写死成员的特殊分组，selector 加 Tailscale 时跳过
 _TS_CIDR = "100.64.0.0/10"      # tailnet 网段
 _TS_DOMAIN = "ts.net"           # Tailscale MagicDNS 后缀
 
@@ -5860,9 +5861,11 @@ def _ts_local_exit_ip():
 def _sb_tailscale(cfg):
     """sing-box：有存的 auth key 才动——endpoints 里加 tailscale endpoint，
        route.rules 里加 tailnet 规则（100.64.0.0/10 + ts.net 域名，走 endpoint 的 tag）。
-       没 key 原样返回。endpoint 只进 endpoints，不进 outbounds：选择器/测速组按
-       outbounds 展开，扫不到它；路由规则里直接写它的 tag 就能指过去（route 规则的
-       outbound 可以指 endpoint 的 tag）。
+       没 key 原样返回。endpoint 只进 endpoints，不进 outbounds 的节点对象；
+       但手动 selector 的 outbounds 列表里追加它的 tag——sing-box 的 Outbound(tag)
+       查不到 outbound 会回落到 endpoint，所以 selector 能解析到它，SFA 面板里
+       能看到、能手动点（跟 mihomo 的 include-all 一个意思）。urltest 组不动
+       （测速不拿它当出口）；⛩️阿里腾讯 / 🎯直连 / 🤡漏网之鱼是写死成员的特殊分组，不加。
        规则插在第一条带 outbound / rule_set 的规则之前：后面的 ip_is_private 和
        private-ip 规则集都会命中 100.64.0.0/10，插在它们后面就走直连了。
        exit_node 只在本机已加入且出口节点开着时填本机 100.x IP（见 _ts_local_exit_ip）：
@@ -5879,6 +5882,16 @@ def _sb_tailscale(cfg):
         if exit_ip:
             ep["exit_node"] = exit_ip
         eps.append(ep)
+    # 手动 selector 加 Tailscale（已有不重复加；重生成不叠加）。放规则前面：
+    # 下面规则已存在时会提前 return，selector 这步不能被跳过。
+    for o in cfg.get("outbounds") or []:
+        if not isinstance(o, dict) or o.get("type") != "selector":
+            continue
+        if o.get("tag") in _SB_TS_SKIP_GROUPS:
+            continue
+        members = o.get("outbounds")
+        if isinstance(members, list) and _TS_NAME not in members:
+            members.append(_TS_NAME)
     route = cfg.get("route")
     if not isinstance(route, dict):
         return
