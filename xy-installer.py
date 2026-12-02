@@ -8689,18 +8689,19 @@ def tailscale_menu():
     _run_child(f"python3 {TAILSCALE_LOCAL}")
 
 def vnet_menu():
-    """主菜单 18「虚拟组网」：EasyTier 和 Tailscale 并排，各进各的独立脚本。
-       2026-12-02 仓库主人点头：原来 18 号的 EasyTier 入口整个挪进来，不删。"""
+    """主菜单 18「虚拟组网」：Tailscale 和 EasyTier 并排，各进各的独立脚本。
+       2026-12-02 仓库主人点头：原来 18 号的 EasyTier 入口整个挪进来，不删；
+       同一天又说 Tailscale 用的人多一点，子菜单里 Tailscale 排前面。"""
     while True:
         print("\n" + "=" * 60)
         print("  虚拟组网（多台机器一个虚拟内网）")
         print("=" * 60)
-        print("  1. EasyTier 组网（去中心化·自己定网络名和密钥）")
-        print("  2. Tailscale 组网（登账号进 tailnet·100.64 内网 IP）")
+        print("  1. Tailscale 组网（登账号进 tailnet·100.64 内网 IP）")
+        print("  2. EasyTier 组网（去中心化·自己定网络名和密钥）")
         print("  0. 返回")
         c = _ask("请选择: ").strip()
-        if c == "1":   easytier_menu(); return
-        elif c == "2": tailscale_menu(); return
+        if c == "1":   tailscale_menu(); return
+        elif c == "2": easytier_menu(); return
         elif c in ("0", ""):
             return
         print("无效选择。")
@@ -13905,7 +13906,7 @@ def main_menu():
         print("  15. 域名证书管理（状态 / 安装 / 换域名 / 重签）")
         print("  16. 自建Emby（网盘直链媒体服务器·不影响节点）")
         print("  17. VPS线路检测（三网回程骨干 + IP纯净度）")
-        print("  18. 虚拟组网（EasyTier / Tailscale）")
+        print("  18. 虚拟组网（Tailscale / EasyTier）")
         print("  19. 更新脚本（不影响节点）")
         print("  20. 更新核心（sing-box / xray）")
         print("  21. 卸载")

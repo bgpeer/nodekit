@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""菜单 18 EasyTier 组网：装 / 配 / 状态 / 开机自启 / 卸载，全程不碰真服务、不联网。
+"""菜单 18 → 虚拟组网 → 2 EasyTier 组网：装 / 配 / 状态 / 开机自启 / 卸载，全程不碰真服务、不联网。
   用到的 IP 全是首段一位数的占位（1.2.3.4 / 5.6.7.8），网址只有 github.com，
   免得 test_claude_folder.py 当成安装人信息拦下来。
 """
@@ -396,10 +396,10 @@ check("主菜单 18/19/20/21：印的字和分发对得上，写反了就红",
       and 'elif c == "20":  update_cores()' in xy
       and 'elif c == "21":  uninstall_all()' in xy
       and "19. 更新脚本" in xy and "20. 更新核心" in xy and "21. 卸载" in xy)
-check("虚拟组网子菜单：1 进 EasyTier，2 进 Tailscale，0 返回（EasyTier 入口没删）",
-      'if c == "1":   easytier_menu(); return' in xy
-      and 'elif c == "2": tailscale_menu(); return' in xy
-      and "1. EasyTier 组网" in xy and "2. Tailscale 组网" in xy)
+check("虚拟组网子菜单：1 进 Tailscale，2 进 EasyTier，0 返回（两个入口都在）",
+      'if c == "1":   tailscale_menu(); return' in xy
+      and 'elif c == "2": easytier_menu(); return' in xy
+      and "1. Tailscale 组网" in xy and "2. EasyTier 组网" in xy)
 readme = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
 doc = os.path.join(ROOT, "docs", "18-easytier.md")
 check("README 和文档都挂上了",

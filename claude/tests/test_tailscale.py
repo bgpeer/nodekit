@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""菜单 18 → 虚拟组网 → 2 Tailscale 组网：装 / 加入网络 / 状态 / 退出登录 / 卸载 / 出口节点，
+"""菜单 18 → 虚拟组网 → 1 Tailscale 组网：装 / 加入网络 / 状态 / 退出登录 / 卸载 / 出口节点，
   全程不碰真服务、不联网。auth key 只在内存里走一趟，绝不进命令行、配置和日志。
   用到的 IP 全是首段一位数的占位（1.2.3.4 / 5.6.7.8），安装脚本地址只从模块
   常量里读（不写字面 URL），免得 test_claude_folder.py 当成安装人信息拦下来。
@@ -317,8 +317,10 @@ check("主菜单接上了 18 号入口（虚拟组网子菜单）",
       "18. 虚拟组网" in xy and 'elif c == "18":  vnet_menu()' in xy
       and "TAILSCALE_URL" in xy and "def tailscale_menu" in xy
       and "def vnet_menu" in xy
-      and 'if c == "1":   easytier_menu(); return' in xy
-      and 'elif c == "2": tailscale_menu(); return' in xy)
+      and 'if c == "1":   tailscale_menu(); return' in xy
+      and 'elif c == "2": easytier_menu(); return' in xy
+      and "1. Tailscale 组网" in xy and "2. EasyTier 组网" in xy
+      and "18. 虚拟组网（Tailscale / EasyTier）" in xy)
 readme = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
 doc = os.path.join(ROOT, "docs", "18-tailscale.md")
 vnet_doc = os.path.join(ROOT, "docs", "18-vnet.md")
