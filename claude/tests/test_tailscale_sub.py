@@ -5,7 +5,9 @@
   开关关着时三份配置跟没存 key 时一个字不多，key 本身留着。没有 key 时
   三份配置跟现在完全一样，一个字不多。
   · mihomo：proxies 里加 type: tailscale 的节点 + 两条 tailnet 规则（插 private-ip 之前）；
-  · sing-box：endpoints 里加 tailscale endpoint + 两条 tailnet 路由规则（插 ip_is_private 之前）；
+  · sing-box：endpoints 里加 tailscale endpoint + 两条 tailnet 路由规则（插 ip_is_private 之前），
+    手动 selector 的 outbounds 里追加 Tailscale（SFA 面板里能看到、能手动点；urltest 和
+    写死成员的特殊分组不加）；
   · 小火箭：[Rule] 里加一条 tailnet 网段 → TAILSCALE 的规则（key 本身不进 .conf）。
   mihomo 节点带 exit-node: auto:any（只填 key 点它上外网会 Timeout：不配 exit-node
   时目标不在 tailnet 路由范围内直接失败）；sing-box 的 exit_node 只认 IP 或名，
@@ -143,10 +145,19 @@ check("sing-box：route 里有两条 tailnet 规则（tailnet 网段 + ts.net，
 priv_i = next(i for i, r in enumerate(rules) if r.get("ip_is_private"))
 check("sing-box：tailnet 规则插在 ip_is_private 规则之前（插后面就走直连了）",
       all(rules.index(r) < priv_i for r in ts_rules))
-check("sing-box：endpoint 只进 endpoints，不进 outbounds（选择器/测速组扫不到它）",
-      not any(isinstance(o, dict) and o.get("type") == "tailscale" for o in cj["outbounds"])
-      and not any("Tailscale" in str(o.get("outbounds", []))
-                  for o in cj["outbounds"] if isinstance(o, dict) and o.get("type") in ("selector", "urltest")))
+check("sing-box：endpoint 只进 endpoints，不进 outbounds 的节点对象",
+      not any(isinstance(o, dict) and o.get("type") == "tailscale" for o in cj["outbounds"]))
+sel = {o["tag"]: o.get("outbounds", []) for o in cj["outbounds"]
+       if isinstance(o, dict) and o.get("type") == "selector"}
+check("sing-box：手动 selector（🌍代理、抖音、TikTok 等）的 outbounds 里有 Tailscale（SFA 面板里能看到、能手动点）",
+      "Tailscale" in sel["🌍代理"] and "Tailscale" in sel["🎷抖音"] and "Tailscale" in sel["🎬TikTok"]
+      and all("Tailscale" in v for k, v in sel.items()
+              if k not in ("⛩️阿里腾讯", "🎯直连", "🤡漏网之鱼")))
+check("sing-box：urltest 组（♻️随机等）不带 Tailscale（测速不拿它当出口）",
+      not any("Tailscale" in (o.get("outbounds") or [])
+              for o in cj["outbounds"] if isinstance(o, dict) and o.get("type") == "urltest"))
+check("sing-box：写死成员的特殊分组（⛩️阿里腾讯、🎯直连、🤡漏网之鱼）不带 Tailscale",
+      all("Tailscale" not in sel[g] for g in ("⛩️阿里腾讯", "🎯直连", "🤡漏网之鱼")))
 check("sing-box：没加进网络（没 tailscale.conf）时 endpoint 不带 exit_node",
       "exit_node" not in eps[0])
 set_ts_conf(f"tailscale_ip={TS_IP}\nhostname=jp\nexit_node=on\n")
@@ -165,8 +176,13 @@ set_ts_conf(f"tailscale_ip={TS_IP}\nhostname=jp\nexit_node=off\n")
 check("助手 _ts_local_exit_ip：出口关着回空串", x._ts_local_exit_ip() == "")
 no_ts_conf()
 check("助手 _ts_local_exit_ip：没文件回空串", x._ts_local_exit_ip() == "")
-check("sing-box：再生成一次不叠加",
-      (lambda sb2: json.loads(sb2)["endpoints"] == eps)(gen_all()[1]))
+sb2 = json.loads(gen_all()[1])
+check("sing-box：再生成一次不叠加（endpoint 一个，手动 selector 里 Tailscale 各恰好一个）",
+      sb2["endpoints"] == eps
+      and all((o.get("outbounds") or []).count("Tailscale") == 1
+              for o in sb2["outbounds"]
+              if isinstance(o, dict) and o.get("type") == "selector"
+              and o.get("tag") not in ("⛩️阿里腾讯", "🎯直连", "🤡漏网之鱼")))
 
 print("四、有 key：Shadowrocket conf")
 check("小火箭：[Rule] 里有 tailnet 网段 → TAILSCALE 的规则，且在 FINAL 之前",
@@ -255,6 +271,21 @@ x._sb_tailscale(cfg)
 check("sing-box 助手：没有 endpoints 段也建得起来，规则插在 ip_is_private 之前",
       cfg["endpoints"] == [{"type": "tailscale", "tag": "Tailscale", "auth_key": FAKE_KEY}]
       and cfg["route"]["rules"][0] == {"ip_cidr": [TS_CIDR], "outbound": "Tailscale"})
+cfg4 = {"outbounds": [
+    {"tag": "🌍代理", "type": "selector", "outbounds": ["♻️随机", "🇺🇸1·x"]},
+    {"tag": "♻️随机", "type": "urltest", "outbounds": ["🇺🇸1·x"]},
+    {"tag": "🎯直连", "type": "selector", "outbounds": ["DIRECT", "🌍代理"]},
+    {"tag": "⛩️阿里腾讯", "type": "selector", "outbounds": ["🎯直连", "🌍代理"]},
+    {"tag": "🤡漏网之鱼", "type": "selector", "outbounds": ["🌍代理", "🎯直连"]},
+], "route": {"rules": []}}
+x._sb_tailscale(cfg4)
+check("sing-box 助手：只给手动 selector 加 Tailscale，urltest 和写死成员的特殊分组不动",
+      "Tailscale" in cfg4["outbounds"][0]["outbounds"]
+      and "Tailscale" not in cfg4["outbounds"][1]["outbounds"]
+      and all("Tailscale" not in o["outbounds"] for o in cfg4["outbounds"][2:]))
+x._sb_tailscale(cfg4)
+check("sing-box 助手：再调一次不叠加（selector 里 Tailscale 还是一个）",
+      cfg4["outbounds"][0]["outbounds"].count("Tailscale") == 1)
 set_ts_conf(f"tailscale_ip={TS_IP}\nhostname=jp\nexit_node=on\n")
 cfg3 = {"outbounds": [], "route": {"rules": []}}
 x._sb_tailscale(cfg3)

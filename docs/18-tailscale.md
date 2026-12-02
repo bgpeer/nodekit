@@ -36,7 +36,7 @@ key 存进 `/etc/bgpeer/tailscale.key`（0600、仅 root 可读）之后，主�
   - 只填 key 只能进 tailnet：不配 `exit-node` 时，目标不在 tailnet 路由范围内直接失败，不回落直连，面板里点它测速（公网地址）必然 Timeout。`exit-node: auto:any` 让它自动选 tailnet 里可用的出口节点，不用写死某台机器的 IP（聚合机没加进网络，写不了自己的 IP）。tailnet 里没有任何出口节点时，点它上外网还是失败（只走 tailnet 内流量不受影响）；第一次连超时是正常的，节点是懒启动，第一条连接触发时才开始连，多试一次就行。
   - 节点不进随机测速组：生成时只有测速组（`URLTEST_COMMON`、`COUNTRY_COMMON`）的 `exclude-type` 会补上 `tailscale`；手动 select 分组共用的 `AUTO_COMMON` 不动，`exclude-type` 还是 `direct`，靠 `include-all` 把它扫进去，面板上能看到、能手动点（用户模板一个字不动）。
   - mihomo 的 Tailscale 出站要内核 v1.19.25 以上才有；老客户端的 mihomo 认不出这个节点会起不来，升级客户端再拉订阅。
-- **sing-box JSON**：endpoints 里加一个 tailscale endpoint（`tag: tailscale`，`auth_key` 从 key 文件取），route 里加一条 `100.64.0.0/10`（和 `ts.net` 域名）走它的规则。sing-box 1.12.0 以上才有 Tailscale endpoint。`exit_node` 只在本机已加入且出口节点开着时填本机 100.x IP——sing-box 的 `exit_node` 只认 IP 或 MagicDNS 名，不认 `auto:any`；聚合机这种没加进网络的机器不填，点它上外网一样 Timeout，只走 tailnet 内流量不受影响。
+- **sing-box JSON**：endpoints 里加一个 tailscale endpoint（`tag: Tailscale`，`auth_key` 从 key 文件取），route 里加一条 `100.64.0.0/10`（和 `ts.net` 域名）走它的规则；手动 selector（🌍代理、抖音、TikTok 等）的 outbounds 里追加 `Tailscale`，SFA 面板里能看到、能手动点（selector 写它的 tag 就能解析到 endpoint）。urltest 组（♻️随机、各国随机）和写死成员的特殊分组（⛩️阿里腾讯、🎯直连、🤡漏网之鱼）不加。sing-box 1.12.0 以上才有 Tailscale endpoint。`exit_node` 只在本机已加入且出口节点开着时填本机 100.x IP——sing-box 的 `exit_node` 只认 IP 或 MagicDNS 名，不认 `auto:any`；聚合机这种没加进网络的机器不填，点它上外网一样 Timeout，只走 tailnet 内流量不受影响。
 - **小火箭 conf**：只加一条规则 `IP-CIDR,100.64.0.0/10,TAILSCALE,no-resolve`——`TAILSCALE` 是小火箭开了 Tailscale 隧道后的内置策略名。**key 本身不进 .conf**：小火箭的 Tailscale 是 App 里单独的开关，auth key 还得在 App 里填，订阅里只有这条规则。
 
 ⚠ **订阅里现在带有 Tailscale auth key**：生成时终端会印一句警告——订阅链接给谁，谁就能拿这把 key 进你的 tailnet。别把带 key 的订阅发给别人；换 key 就跑 7 号重新粘一次（订阅下次重生成就用新的），退网 / 卸载会把存的 key 一起删掉。
