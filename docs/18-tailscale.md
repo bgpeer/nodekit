@@ -2,7 +2,7 @@
 
 # 18. Tailscale 组网
 
-主菜单 18 虚拟组网 → 2。把几台机器连成一个虚拟内网，互相用 `100.64.0.0/10` 的内网 IP 访问，服务不用再把端口暴露到公网。Tailscale 是中心协调的 mesh VPN（WireGuard 底子）：装客户端、登同一个账号就进同一个 tailnet，不用开端口、不用自己搭服务器。
+主菜单 18 虚拟组网 → 1。把几台机器连成一个虚拟内网，互相用 `100.64.0.0/10` 的内网 IP 访问，服务不用再把端口暴露到公网。Tailscale 是中心协调的 mesh VPN（WireGuard 底子）：装客户端、登同一个账号就进同一个 tailnet，不用开端口、不用自己搭服务器。
 
 跟 EasyTier 的区别：EasyTier 去中心化、自己定网络名和密钥；Tailscale 要一个账号（Google / GitHub 之类登录），节点归这个账号的 tailnet 管。
 
