@@ -10,15 +10,16 @@
 #   账号（Google / GitHub 之类登录），节点归这个账号的 tailnet 管。
 #   - 登录只有两种：交互式浏览器登录（tailscale up 给链接），或 auth key
 #     （控制台 设置 → 钥匙 生成）。Tailscale 没有账号密码登录，别加密码框。
-#   - auth key 只在内存里走一趟：粘贴时不回显（getpass），传给 tailscale 用
-#     --auth-key=file: 指向一张 0600 的临时文件，跑完立刻删；不写配置、不记日志、
-#     不进进程命令行（ps 看不到）。
+#   - auth key 只在内存里走一趟：粘贴时可见输入（仓库主人要求：不回显看不见、
+#     不知道粘没粘上），读到只印长度（"已输入 N 位"），绝不把 key 本身印出来；
+#     传给 tailscale 用 --auth-key=file: 指向一张 0600 的临时文件，跑完立刻删；
+#     不写配置、不记日志、不进进程命令行（ps 看不到）。
 #   - 节点自己的身份（/var/lib/tailscale）是 tailscaled 自己管的；本脚本只在
 #     /etc/bgpeer/tailscale.conf（0600）记一行业已加入的本机 IP 和主机名（不含 key），
 #     退出登录 / 卸载时一起删。
-import os, re, sys, json, shlex, socket, shutil, subprocess, urllib.request, getpass, time
+import os, re, sys, json, shlex, socket, shutil, subprocess, urllib.request, time
 
-VERSION = "1.0.0"                         # 脚本版本号：改了只动最后一位（跟 net-optimize.py 一个规矩）；
+VERSION = "1.0.1"                         # 脚本版本号：改了只动最后一位（跟 net-optimize.py 一个规矩）；
                                           # ensure_remote_script 靠它认新旧，不升不降。
 BGP_DIR = "/etc/bgpeer"
 TS_CONF = BGP_DIR + "/tailscale.conf"     # 已加入的本机 IP / 主机名（0600，不含 key）
@@ -283,12 +284,9 @@ def install():
 
 # ── 加入网络 ──────────────────────────────────────────────────────────────────
 def _read_key():
-    """粘 key：getpass 不回显；没 tty（比如管道里跑）就退回 _ask 并提醒会回显。"""
-    try:
-        return getpass.getpass("  粘贴 auth key（输入不回显）: ").strip()
-    except Exception:
-        print("  （这里输 key 会回显：介意的话 Ctrl-C 退出，去终端里直接跑）")
-        return _ask("  粘贴 auth key: ").strip()
+    """粘 key：可见输入（仓库主人要求：不回显看不见、不知道粘没粘上）。
+       _ask 优先读 /dev/tty，终端回显开着，粘完能看到；没 tty 就退回 input()。"""
+    return _ask("  粘贴 auth key: ").strip()
 
 def join():
     """进 tailnet：控制台 → 设置 → 钥匙 → 生成 auth key，粘过来。
@@ -305,6 +303,7 @@ def join():
     print("  去 Tailscale 控制台 → 设置 → 钥匙 → 生成 auth key，粘过来。")
     print("  key 只显示一次，形如 tskey-auth-…；别拿 API key（tskey-api-… 开头）来登录。")
     key = _read_key()
+    print(f"  已输入 {len(key)} 位")   # 只印长度：让粘的人确认粘上了，key 本身绝不印出来
     if not key:
         print("  已取消，什么都没动。")
         return
