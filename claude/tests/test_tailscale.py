@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""菜单 18 → 虚拟组网 → 1 Tailscale 组网：装 / 加入网络 / 状态 / 退出登录 / 卸载 / 出口节点，
-  全程不碰真服务、不联网。auth key 只在内存里走一趟，绝不进命令行、配置和日志。
+"""菜单 18 → 虚拟组网 → 1 Tailscale 组网：装 / 加入网络 / 状态 / 退出登录 / 卸载 / 出口节点 / 保存 Auth Key，
+  全程不碰真服务、不联网。auth key 填一次就存进 tailscale.key（0600，只存 key 本身），
+  生成三份配置时自动调用；绝不进命令行和日志。
   用到的 IP 全是首段一位数的占位（1.2.3.4 / 5.6.7.8），安装脚本地址只从模块
   常量里读（不写字面 URL），免得 test_claude_folder.py 当成安装人信息拦下来。
 """
@@ -12,9 +13,12 @@ bad = 0
 def check(l, ok):
     global bad; bad += not ok; print(("  ✔ " if ok else "  ✖ ") + l)
 
+FAKE_KEY = "tskey-auth-abcdefgh1234567890"   # 29 位，占位假 key（绝不是真 key）
+
 tmp = tempfile.mkdtemp()
 ts.BGP_DIR = tmp
 ts.TS_CONF = f"{tmp}/tailscale.conf"
+ts.TS_KEY_FILE = f"{tmp}/tailscale.key"
 ts.TS_KEY_TMP = f"{tmp}/.ts-authkey"
 ts.TS_SYSCTL = f"{tmp}/99-tailscale.conf"
 
@@ -141,8 +145,8 @@ check("对端解析：在线离线分得清，IP 主机名系统都对",
 STATUS_JSON["text"] = "not json"
 check("对端解析：JSON 坏了就当没拿到，不报错", ts._peers() is None)
 STATUS_JSON["text"] = PEERS
-check("版本号是 1.0.4（改了就升最后一位），ensure_remote_script 认得 VERSION 这一行",
-      ts.VERSION == "1.0.4"
+check("版本号是 1.0.5（改了就升最后一位），ensure_remote_script 认得 VERSION 这一行",
+      ts.VERSION == "1.0.5"
       and re.search(r'^(?:SCRIPT_VERSION|VERSION)\s*=\s*"([^"]+)"',
                     open(os.path.join(ROOT, "tailscale.py"), encoding="utf-8").read(), re.M).group(1) == ts.VERSION)
 
@@ -152,6 +156,17 @@ check("配置存盘是 0600", (os.stat(ts.TS_CONF).st_mode & 0o777) == 0o600)
 check("配置读回来一字不差", ts._conf_load() == {"tailscale_ip": "1.2.3.4", "hostname": "testhost"})
 check("配置里没有 key 的位置（只记 IP 和主机名）",
       "key" not in open(ts.TS_CONF, encoding="utf-8").read().lower())
+ts._save_key(FAKE_KEY)
+check("key 存盘是 0600、只存 key 本身",
+      (os.stat(ts.TS_KEY_FILE).st_mode & 0o777) == 0o600
+      and open(ts.TS_KEY_FILE, encoding="utf-8").read().strip() == FAKE_KEY)
+check("已存 key 只回长度（29 位），key 本身不从这条路出来",
+      ts._key_saved_len() == 29)
+try:
+    os.remove(ts.TS_KEY_FILE)
+except OSError:
+    pass
+check("没存过 key：长度回 0", ts._key_saved_len() == 0)
 
 print("三、安装")
 INSTALLED["v"] = False
@@ -193,7 +208,7 @@ try:
     os.remove(ts.TS_CONF)
 except OSError:
     pass
-r, out = run(ts.join, keys=["tskey-auth-abcdefgh1234567890"])
+r, out = run(ts.join, keys=[FAKE_KEY])
 check("加入成功：调的是 --auth-key=file:，命令行里一个 key 字符都没有",
       LOGGED_IN["v"]
       and any(c.startswith("tailscale up --auth-key=file:") for c in CALLS)
@@ -204,13 +219,21 @@ check('粘 key 是可见输入：不再走 getpass，提示里没有"不回显"'
       and any(p == "  粘贴 auth key: " for p in PROMPTS)
       and not any("不回显" in p for p in PROMPTS))
 check('读到 key 只印长度：屏上写"已输入 29 位"，key 本身一个字都没印出来',
-      "已输入 29 位" in out and "tskey-auth-abcdefgh1234567890" not in out)
+      "已输入 29 位" in out and FAKE_KEY not in out)
 check("传 key 的临时文件：0600，跑完立刻删了",
       KEYFILE_MODE["mode"] == 0o600 and not os.path.exists(ts.TS_KEY_TMP))
 check("加入成功：配置记了本机 IP 和主机名、是 0600，里面没有 key",
       ts._conf_load().get("tailscale_ip") == "1.2.3.4"
       and (os.stat(ts.TS_CONF).st_mode & 0o777) == 0o600
       and "tskey-auth-" not in open(ts.TS_CONF, encoding="utf-8").read())
+check("加入成功：key 自动存进 tailscale.key（0600、内容对），屏上只印长度不印 key",
+      os.path.exists(ts.TS_KEY_FILE)
+      and (os.stat(ts.TS_KEY_FILE).st_mode & 0o777) == 0o600
+      and open(ts.TS_KEY_FILE, encoding="utf-8").read().strip() == FAKE_KEY
+      and "已存入（仅 root 可读），生成配置时自动调用" in out
+      and FAKE_KEY not in out)
+check("加入成功：提醒了可重复用 key 的前提（一次性的存了也没用）",
+      "可重复用" in out and "一次性的" in out)
 check("加入成功：默认开了出口节点（先开转发、再 advertise），配置记了 on",
       EXIT_NODE["v"] and any(c == "tailscale up --advertise-exit-node" for c in CALLS)
       and ts._conf_load().get("exit_node") == "on"
@@ -219,7 +242,7 @@ check("加入成功：默认开了出口节点（先开转发、再 advertise）
       and any(c.startswith("sysctl -p ") for c in CALLS))
 check("加入成功：印了出口节点默认开启和控制台批准步骤",
       "默认开启" in out and "Edit route settings" in out and "Use as exit node" in out)
-r, out = run(ts.join, keys=["tskey-auth-abcdefgh1234567890"])
+r, out = run(ts.join, keys=[FAKE_KEY])
 check("已经在网络里：不再重复加，提示先退出登录",
       "已在网络里" in out and not any("tailscale up" in c for c in CALLS))
 LOGGED_IN["v"] = False
@@ -229,7 +252,7 @@ try:
 except OSError:
     pass
 ADVERTISE_FAIL["v"] = True
-r, out = run(ts.join, keys=["tskey-auth-abcdefgh1234567890"])
+r, out = run(ts.join, keys=[FAKE_KEY])
 check("加入成功但出口节点开不起来：加入本身是好的，配置记 off，提示跑 6 再开",
       LOGGED_IN["v"] and "已加入网络" in out
       and not EXIT_NODE["v"] and ts._conf_load().get("exit_node") == "off"
@@ -265,8 +288,8 @@ r, out = run(ts.join, keys=["bad-key"])
 check("key 不对：拦下来，不跑 tailscale up",
       not LOGGED_IN["v"] and "key 不对" in out and not any("tailscale up" in c for c in CALLS))
 INSTALLED["v"] = False
-r, out = run(ts.join, keys=["tskey-auth-abcdefgh1234567890"])
-check("没安装：先跑 1 安装，不问 key", "先跑 1 安装" in out and ANS == ["tskey-auth-abcdefgh1234567890"])
+r, out = run(ts.join, keys=[FAKE_KEY])
+check("没安装：先跑 1 安装，不问 key", "先跑 1 安装" in out and ANS == [FAKE_KEY])
 INSTALLED["v"] = True
 
 print("五、状态 / 退出登录 / 卸载")
@@ -293,8 +316,9 @@ ts._conf_save({"tailscale_ip": "1.2.3.4", "hostname": "testhost"})
 r, out = run(ts.logout, "n")
 check("退出登录打 n：什么都没动", LOGGED_IN["v"] and os.path.exists(ts.TS_CONF))
 r, out = run(ts.logout, "y")
-check("退出登录打 y：登出了，配置也删了",
-      not LOGGED_IN["v"] and not os.path.exists(ts.TS_CONF) and "已退出登录" in out)
+check("退出登录打 y：登出了，配置也删了，存的 key 也一起删了",
+      not LOGGED_IN["v"] and not os.path.exists(ts.TS_CONF) and "已退出登录" in out
+      and not os.path.exists(ts.TS_KEY_FILE) and "存的 auth key 也一起删了" in out)
 r, out = run(ts.logout)
 check("没登录还退：说没在网络里", "没在网络里" in out)
 INSTALLED["v"] = False
@@ -311,12 +335,14 @@ r, out = run(ts.uninstall, "n")
 check("卸载打 n：什么都没动",
       INSTALLED["v"] and LOGGED_IN["v"] and os.path.exists(ts.TS_CONF)
       and not any("remove -y tailscale" in c or "apk del tailscale" in c for c in CALLS))
+ts._save_key(FAKE_KEY)   # 先存一把：断言卸载连 key 文件一起删
 r, out = run(ts.uninstall, "y")
-check("卸载打 y：登出、包卸掉、配置删掉",
+check("卸载打 y：登出、包卸掉、配置删掉、存的 key 也一起删了",
       not INSTALLED["v"] and not LOGGED_IN["v"] and not os.path.exists(ts.TS_CONF)
       and any("logout" in c for c in CALLS)
       and any("remove -y tailscale" in c or "apk del tailscale" in c for c in CALLS)
-      and "已卸载" in out)
+      and "已卸载" in out and not os.path.exists(ts.TS_KEY_FILE)
+      and "存的 auth key 也一起删了" in out)
 INSTALLED["v"] = True
 r, out = run(lambda: ts.uninstall(assume_yes=True))
 check("卸载 --yes：不问就卸", not INSTALLED["v"] and "已卸载" in out)
@@ -408,5 +434,51 @@ check("退出登录：配置连出口节点状态一起删了", not os.path.exis
 check("文档：出口节点写进去了（开/关、控制台批准、手机端选法）",
       "出口节点" in open(doc, encoding="utf-8").read()
       and "Use as exit node" in open(doc, encoding="utf-8").read())
+
+print("八、保存 Auth Key（7 号，给已加入的老机器补存）")
+try:
+    os.remove(ts.TS_KEY_FILE)
+except OSError:
+    pass
+r, out = run(ts.save_key, keys=[FAKE_KEY])
+check("7 号补存：存进 tailscale.key（0600、内容对），只印长度不印 key",
+      os.path.exists(ts.TS_KEY_FILE)
+      and (os.stat(ts.TS_KEY_FILE).st_mode & 0o777) == 0o600
+      and open(ts.TS_KEY_FILE, encoding="utf-8").read().strip() == FAKE_KEY
+      and "已输入 29 位" in out and FAKE_KEY not in out
+      and "已存入（仅 root 可读），生成配置时自动调用" in out)
+r, out = run(ts.save_key, keys=[FAKE_KEY])
+check("7 号补存：已存过先显示“已保存（29 位）”，不显示 key",
+      "已保存（29 位）" in out and FAKE_KEY not in out
+      and open(ts.TS_KEY_FILE, encoding="utf-8").read().strip() == FAKE_KEY)
+r, out = run(ts.save_key, keys=["tskey-api-abcdefgh1234567890"])
+check("7 号补存：粘了 API key 照样拦下来，旧 key 不动",
+      "API key" in out and open(ts.TS_KEY_FILE, encoding="utf-8").read().strip() == FAKE_KEY)
+r, out = run(ts.save_key, keys=["bad-key"])
+check("7 号补存：key 不对拦下来，旧 key 不动",
+      "key 不对" in out and open(ts.TS_KEY_FILE, encoding="utf-8").read().strip() == FAKE_KEY)
+r, out = run(ts.save_key, keys=[""])
+check("7 号补存：空着取消，旧 key 不动",
+      "已取消" in out and open(ts.TS_KEY_FILE, encoding="utf-8").read().strip() == FAKE_KEY)
+try:
+    os.remove(ts.TS_KEY_FILE)
+except OSError:
+    pass
+r, out = run(ts.menu, "0")
+check("菜单：7 号写明了是写入配置用；没存过 key 当前值写未保存",
+      "保存 Auth Key（写入配置用）" in out and "未保存" in out)
+ANS[:] = ["7", FAKE_KEY, "0"]
+PROMPTS.clear(); CALLS.clear()
+_b = io.StringIO()
+with contextlib.redirect_stdout(_b):
+    ts.menu()
+out = _b.getvalue()
+check("菜单：7 号进补存，存完回到菜单顶上写已保存（29 位）",
+      "已存入（仅 root 可读），生成配置时自动调用" in out
+      and "已保存（29 位）" in out and FAKE_KEY not in out)
+check("文档：填一次存起来、存哪、生成配置怎么调、可重复用前提都写进去了",
+      "tailscale.key" in open(doc, encoding="utf-8").read()
+      and "可重复用" in open(doc, encoding="utf-8").read()
+      and "生成配置" in open(doc, encoding="utf-8").read())
 
 print("\nALL PASS" if not bad else f"\nFAIL {bad}"); sys.exit(1 if bad else 0)

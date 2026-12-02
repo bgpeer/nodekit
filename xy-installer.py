@@ -198,6 +198,7 @@ PRIVDNS_FILE   = BGP_DIR + "/privdns.json"       # 节点私有解析（13 → 4
 PRIVDNS_MAP_FILE = BGP_DIR + "/privdns-map.json" # 本机当 DNS 机时替哪些外机解析：私有名 → IP（AdGuard 规则照它写）
 GHRELAY_OFF    = BGP_DIR + "/ghrelay.off"        # 开关：规则/图标走本机 GitHub 中转（默认开；存在此文件=用户手动关了）
 GHRELAY_TOKEN_FILE = BGP_DIR + "/ghrelay.token"  # 本机中转的 token（防别人蹭；在 BGP_DIR 不在 SUB_DIR，不会被下载）
+TS_KEY_FILE = BGP_DIR + "/tailscale.key"     # 存着的 Tailscale auth key（0600，只存 key 本身；tailscale.py 菜单 2/7 写，生成三份配置时自动调用）
 GHDL_RELAYS  = BGP_DIR + "/gh-relays.json"   # 取件用的【自己人】中转前缀（从别的机器菜单 14 复制来的）
 
 # 网络优化脚本已并入本仓库（net-optimize.py，BBR/QoS 等内核调优，依赖工具自动安装）；
@@ -4518,6 +4519,7 @@ def build_singbox_sub(nodes, tpl_url):
         else:
             new_ob.append(x)
     cfg["outbounds"] = new_ob
+    _sb_tailscale(cfg)                                    # 有存的 auth key：加 tailscale endpoint + tailnet 路由规则
     _sb_direct_ip(cfg, _direct_targets(nodes))                    # 各 VPS IP 直连（走紧凑序列化，不破坏格式）
     _sb_selfdns(cfg, _selfdns_doh())                              # 开关开启：dns.final 换成本机自建 DoH
     _sb_privdns(cfg, nodes)                                       # 被藏的节点：domain_resolver 指向它的 DNS
@@ -4879,6 +4881,7 @@ def build_shadowrocket_sub(nodes, tpl_url):
     out = _fill_block(out, A_GROUPS, groups_txt)
     out = _sr_fill_names(out, names_frag)                       # 行内锚点（按行去重）
     out = _sr_cn_isolate(out, names_list + static, regex=sub)
+    out = _sr_tailscale_rule(out)   # 有存的 auth key：[Rule] 里加 100.64.0.0/10 → TAILSCALE；没有：不动
     open(SR_FILE, "w").write(out)
     if sub:
         open(SR_NODES_FILE, "w").write(base64.b64encode(("\n".join(links) + "\n").encode()).decode())
@@ -5723,6 +5726,118 @@ def _mihomo_fill_names(tpl, frag):
        没检出国家时 frag 为空，锚点连同那个逗号一起消失，列表不会多出一个空成员。"""
     return _MH_NAMES_RE.sub(lambda m: frag, tpl)
 
+# ── Tailscale 写进三份配置 ───────────────────────────────────────────────────
+# auth key 填一次就存进 /etc/bgpeer/tailscale.key（0600，只存 key 本身；tailscale.py
+# 菜单 2 加入成功自动存、7 号补存，4 退出登录 / 5 卸载时删）。生成三份配置时自动调用：
+#   · mihomo：proxies 里加 type: tailscale 的节点 + 两条 tailnet 规则；
+#   · sing-box：endpoints 里加 tailscale endpoint + 两条 tailnet 路由规则；
+#   · 小火箭：[Rule] 里加一条 100.64.0.0/10 → TAILSCALE（key 本身不进 .conf）。
+# 只有可重复用的 key（生成时勾了 Reusable）才值得存，一次性的加入时就花掉了；
+# 脚本从 key 本身看不出是不是可重复用，存的时候 tailscale.py 那边提醒一句。
+# 没 key 时三份配置跟现在完全一样，一个字不多。
+def _tailscale_key():
+    """存着的 Tailscale auth key：没有、空的、或者不是 tskey-auth- 开头的（文件被
+       改坏了）都当没有——生成配置时不带 Tailscale，也不报错。key 本身只在生成的
+       那一刻读出来写进配置，绝不印出来。"""
+    try:
+        k = open(TS_KEY_FILE, encoding="utf-8").read().strip()
+    except OSError:
+        return ""
+    return k if k.startswith("tskey-auth-") and not re.search(r"\s", k) else ""
+
+_TS_NAME = "Tailscale"          # 三份配置里 Tailscale 节点 / endpoint 的名字（mihomo 的规则和 sing-box 的路由都指它）
+_TS_CIDR = "100.64.0.0/10"      # tailnet 网段
+_TS_DOMAIN = "ts.net"           # Tailscale MagicDNS 后缀
+
+def _mihomo_ts_proxy(key):
+    """mihomo 的 Tailscale 节点（type: tailscale，mihomo v1.19.25+ 才有）：
+       只进 proxies 列表；分组里的 include-all 会把它扫进去，所以生成时再把
+       各组的 exclude-type 补上 tailscale（见 _mihomo_tailscale）。"""
+    return f'  - {{name: "{_TS_NAME}", type: tailscale, auth-key: "{key}", udp: true}}'
+
+def _mihomo_tailscale(tpl, key):
+    """mihomo：有存的 auth key 才调——插两条 tailnet 规则、把各组的 exclude-type 补上 tailscale。
+       没 key 调用方就不调；调了但模板里没有 rules: 段也原样返回。
+       规则插在 RULE-SET,private-ip 之前：Loyalsoldier 的 private 含 100.64.0.0/10，
+       插在它后面 tailnet 的 IP 就被判直连了。没有 private-ip 行的模板就插 MATCH 之前，
+       再没有就插 rules: 段顶（同 _mihomo_direct_ip 的兜底）。
+       exclude-type 只补值里还没有 tailscale 的：include-all 的组不把这个节点扫进去
+       （用户真想用可以在组里 proxies: ["Tailscale"] 显式点名，那不受 exclude-type 影响）；
+       补的是生成出来的那份配置，用户模板一个字不动。"""
+    if not key or "rules:" not in tpl:
+        return tpl
+    rules = [f"DOMAIN-SUFFIX,{_TS_DOMAIN},{_TS_NAME}",
+             f"IP-CIDR,{_TS_CIDR},{_TS_NAME},no-resolve"]
+    new = [r for r in rules if r not in tpl]
+    if new:
+        m = re.search(r"(?m)^([ \t]*)-[ \t]*RULE-SET,private-ip\b.*$", tpl)
+        if not m:
+            for m in re.finditer(r"(?m)^([ \t]*)-[ \t]*MATCH\b.*$", tpl):
+                pass                                   # 取最后一条 MATCH（同 _mihomo_direct_ip）
+        if m:
+            indent = m.group(1)
+            block = "".join(f"{indent}- {r}\n" for r in new)
+            tpl = tpl[:m.start()] + block + tpl[m.start():]
+        else:
+            tpl = re.sub(r"(?m)^rules:[ \t]*$",
+                         "rules:\n" + "\n".join(f"  - {r}" for r in new), tpl, count=1)
+    def _add_ts(m):
+        head, val, tail = m.group(1), m.group(2), m.group(3)
+        return head + val + "|tailscale" + tail if "tailscale" not in val else m.group(0)
+    return re.sub(r"(?m)(exclude-type:[ \t]*['\"]?)([A-Za-z0-9_|]+)(['\"]?)", _add_ts, tpl)
+
+def _sb_tailscale(cfg):
+    """sing-box：有存的 auth key 才动——endpoints 里加 tailscale endpoint，
+       route.rules 里加 tailnet 规则（100.64.0.0/10 + ts.net 域名，走 endpoint 的 tag）。
+       没 key 原样返回。endpoint 只进 endpoints，不进 outbounds：选择器/测速组按
+       outbounds 展开，扫不到它；路由规则里直接写它的 tag 就能指过去（route 规则的
+       outbound 可以指 endpoint 的 tag）。
+       规则插在第一条带 outbound / rule_set 的规则之前：后面的 ip_is_private 和
+       private-ip 规则集都会命中 100.64.0.0/10，插在它们后面就走直连了。"""
+    key = _tailscale_key()
+    if not key:
+        return
+    eps = cfg.get("endpoints")
+    if not isinstance(eps, list):
+        eps = cfg["endpoints"] = []
+    if not any(isinstance(e, dict) and e.get("tag") == _TS_NAME for e in eps):
+        eps.append({"type": "tailscale", "tag": _TS_NAME, "auth_key": key})
+    route = cfg.get("route")
+    if not isinstance(route, dict):
+        return
+    rules = route.get("rules")
+    if not isinstance(rules, list):
+        return
+    add = [{"ip_cidr": [_TS_CIDR], "outbound": _TS_NAME},
+           {"domain_suffix": [_TS_DOMAIN], "outbound": _TS_NAME}]
+    add = [r for r in add if r not in rules]
+    if not add:
+        return
+    idx = next((i for i, r in enumerate(rules)
+                if isinstance(r, dict) and ("outbound" in r or "rule_set" in r or "ip_is_private" in r)),
+               len(rules))
+    route["rules"] = rules[:idx] + add + rules[idx:]
+
+def _sr_tailscale_rule(out):
+    """小火箭：有存的 auth key 才动——[Rule] 里加 IP-CIDR,100.64.0.0/10,TAILSCALE,no-resolve。
+       TAILSCALE 是小火箭开了 Tailscale 隧道后的内置策略名；key 本身不进 .conf，
+       还得在 App 里填（见文档）。插在 FINAL 之前；没有 FINAL 就追加在 [Rule] 段末。"""
+    if not _tailscale_key():
+        return out
+    line = f"IP-CIDR,{_TS_CIDR},TAILSCALE,no-resolve"
+    if line in out:
+        return out
+    m = re.search(r"(?m)^\[Rule\][ \t]*$", out)
+    if not m:
+        return out
+    f = re.search(r"(?m)^FINAL,", out[m.end():])
+    if f:
+        pos = m.end() + f.start()
+        return out[:pos] + line + "\n" + out[pos:]
+    n = re.search(r"(?m)^\[", out[m.end():])
+    pos = m.end() + (n.start() if n else len(out[m.end():]))
+    return out[:pos] + line + "\n" + out[pos:]
+
 def gen_mihomo(ylines, nodes, tpl_url):
     tpl = fetch_tpl(tpl_url)                                 # 中转改写 + 老锚点名归一
     # 国家检测要看"全部节点"：注入的订阅节点 + 用户手写进模板的静态节点。
@@ -5731,6 +5846,9 @@ def gen_mihomo(ylines, nodes, tpl_url):
     groups_yaml, names_frag = _mihomo_country(_node_names(nodes) + static,
                                               tpl_group_names(tpl))   # 模板里已手写的同名组不再自动生成
     # 块锚点(独占一行)整行替换，缩进容错：_NOD_ 建节点 / _GRP_ 建国家组
+    key = _tailscale_key()
+    if key:
+        ylines = ylines + [_mihomo_ts_proxy(key)]   # Tailscale 节点只进 proxies 列表，不进国家检测
     tpl = _fill_block(tpl, A_NODES, "\n".join(ylines))
     tpl = _fill_block(tpl, A_GROUPS, groups_yaml)
     tpl = _mihomo_fill_names(tpl, names_frag)                  # 行内锚点：填国家组名
@@ -5739,6 +5857,8 @@ def gen_mihomo(ylines, nodes, tpl_url):
     tpl = _mihomo_direct_dns(tpl, _direct_targets(nodes))      # 自己的域名直连时用国内 DoH 解析（别走 system）
     tpl = _mihomo_selfdns(tpl, _selfdns_doh())                 # 开关开启：把本机自建 DoH 加进 DNS（带兜底）
     tpl = _mihomo_privdns(tpl, nodes)                          # 被藏节点的私有名只去问它的 DNS
+    if key:
+        tpl = _mihomo_tailscale(tpl, key)   # tailnet 规则 + 各组 exclude-type 补 tailscale；没 key 一个字不多
     open(CFG_FILE, "w").write(tpl)
 def gen_singbox(ylines, nodes, tpl_url):
     build_singbox_sub(nodes, tpl_url)                        # 直连规则已在内部注入并紧凑序列化
@@ -6630,6 +6750,8 @@ def build_subscription(all_links, new_token=False):
             meta["gen"](ylines, nodes, tpl_url_current(ext))   # 跟随该格式当前选的模板
         except Exception as e:
             print(f"{meta['label']} 配置生成跳过:", e)
+    if _tailscale_key():
+        ui_warn("订阅里现在带有 Tailscale auth key：链接给谁，谁就能进你的 tailnet")
     serve_sub(reset=new_token, renew_port=False)          # 端口上面已经换过
     return True
 
