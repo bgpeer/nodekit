@@ -1,0 +1,458 @@
+#!/usr/bin/env python3
+# tailscale.py —— 一键装 Tailscale、进 tailnet（多台机器一个虚拟内网）
+# 独立文件，nodekit 主脚本(xy-installer.py)通过子进程调用：
+#   python3 tailscale.py            交互菜单（安装 / 加入网络 / 状态 / 退出登录 / 卸载）
+#   python3 tailscale.py remove --yes     菜单 21 那边调：整套撤干净
+#
+# 定位：Tailscale 是中心协调的 mesh VPN（WireGuard 底子）：装客户端、登同一个
+#   账号，机器之间就用 100.64.0.0/10 的内网 IP 互访，不用开端口、不用自己搭服务器。
+#   跟 EasyTier 的区别：EasyTier 去中心化、自己定网络名和密钥；Tailscale 要一个
+#   账号（Google / GitHub 之类登录），节点归这个账号的 tailnet 管。
+#   - 登录只有两种：交互式浏览器登录（tailscale up 给链接），或 auth key
+#     （控制台 设置 → 钥匙 生成）。Tailscale 没有账号密码登录，别加密码框。
+#   - auth key 只在内存里走一趟：粘贴时不回显（getpass），传给 tailscale 用
+#     --auth-key=file: 指向一张 0600 的临时文件，跑完立刻删；不写配置、不记日志、
+#     不进进程命令行（ps 看不到）。
+#   - 节点自己的身份（/var/lib/tailscale）是 tailscaled 自己管的；本脚本只在
+#     /etc/bgpeer/tailscale.conf（0600）记一行业已加入的本机 IP 和主机名（不含 key），
+#     退出登录 / 卸载时一起删。
+import os, re, sys, json, shlex, socket, shutil, subprocess, urllib.request, getpass, time
+
+VERSION = "1.0.0"                         # 脚本版本号：改了只动最后一位（跟 net-optimize.py 一个规矩）；
+                                          # ensure_remote_script 靠它认新旧，不升不降。
+BGP_DIR = "/etc/bgpeer"
+TS_CONF = BGP_DIR + "/tailscale.conf"     # 已加入的本机 IP / 主机名（0600，不含 key）
+TS_KEY_TMP = "/tmp/.ts-authkey"           # 传 key 用的临时文件（0600，用完立刻删）
+TS_INSTALL_URL = "https://tailscale.com/install.sh"   # 官方安装脚本
+
+HTTP_UA = "curl/8.5.0"                    # 出网一律用中性 UA，不报家门
+
+# 跟 xy-installer.py / adguard-dns.py 同一套（菜单 18 是子进程跑本文件，主脚本那份管不到这里）
+# 【菜单编号统一高亮】（独占一行的「  3. xx」和并排的「1. a   2. b」都算）仓库主人：「像这种被选项数字 0-20 可以做成高亮的吗，包括里面的选项数字，所有的只要是被选项
+# 数字都变成高亮……跟下面的 bgpeer 一样的颜色」。不去改几十处菜单代码：屏幕上每一行「行首空格 + 1~2 位数字 + 点 +
+# 空格」的，数字那段换成 bgpeer 同色（粗体绿 1;32）。只在直接印到终端时上色 —— 进日志 / 管道 / 测试的照旧是纯文本。
+import builtins as _builtins
+import sys as _sys
+_MENU_NUM_RE = re.compile(r"(^[ \t]*|(?<=  ))(\d{1,2}\.)(?=\s)", re.M)   # 行首的，或并排的（前面两个空格）
+
+
+_MENU_SEEN = set() # 这一屏印出来的编号；问「请选择」时打的是这里面的，才回头染绿（见 _ask_paint）
+
+
+def _menu_num_paint(m):
+    _MENU_SEEN.add(m.group(2)[:-1])
+    return f"{m.group(1)}\033[1;32m{m.group(2)}\033[0m"
+
+
+def _ask_paint(prompt_shown, v, seen):
+    """打完回车之后：打的是菜单上有的编号 → 把这一行重印一遍、数字染成同色；菜单上没有的照旧普通颜色。
+
+    打字那一刻是终端自己回显的，还不知道最后打什么，所以只能回车后回头重印。整行放不下一行（会折行）
+    就不重印，免得把上一行盖花。"""
+    try:
+        if not v or v not in seen or not _sys.stdout.isatty():
+            return
+        cols = shutil.get_terminal_size((60, 20)).columns
+        wide = sum(2 if ord(ch) > 0x2E80 else 1 for ch in prompt_shown + v)
+        if wide >= cols:
+            return
+        _builtins.print(f"\033[1A\r\033[2K{prompt_shown}\033[1;32m{v}\033[0m", flush=True)
+    except Exception:
+        pass
+
+
+# 【不带点的编号也算】子菜单大多写成「  1 修改配置」「1 作者模板   2 自定义模板   0 返回」，上面那条只认
+# 「1.」，于是只有主菜单亮、里面几层全是白的。仓库主人：「我当时是想把所有的需要输入按钮的都要做成高亮」。
+# 不带点的数字太容易撞上普通文字（「  80 端口被占」「  5 条候选」），所以收得紧：
+#   · 只认 0~29；后面空格隔开紧跟中文（量词「条个台次秒分……」不算），
+#     独占一行的单个数字后面跟英文也算（「  1 smux 开关」「  4 Emby 证书」）；
+#   · 并排的要前面至少三个空格（菜单项之间都是三四个空格），或紧跟中文冒号（「计费方式：1 双向相加」）。
+_MENU_BARE_RE = re.compile(r"(^[ \t]+|(?<=   )|(?<=：))([12]?\d)( +)(?=(\S))", re.M)
+_MENU_UNIT = "条个台次秒分小天行项端倍位张份组路周月年号字块元"
+
+
+def _menu_bare_paint(m):
+    head, num, gap, nxt = m.groups()
+    cjk = "\u4e00" <= nxt <= "\u9fff" and nxt not in _MENU_UNIT
+    word = bool(head) and len(num) == 1 and nxt.isascii() and nxt.isalpha()
+    if not (cjk or word):
+        return m.group(0)
+    _MENU_SEEN.add(num)
+    return f"{head}\033[1;32m{num}\033[0m{gap}"
+
+
+def _menu_paint(s):
+    return _MENU_BARE_RE.sub(_menu_bare_paint, _MENU_NUM_RE.sub(_menu_num_paint, s))
+
+
+def print(*args, **kw):                   # noqa: A001 —— 故意盖住内置 print，见上
+    try:
+        f = kw.get("file") or _sys.stdout
+        if args and isinstance(args[0], str) and f is _sys.stdout and f.isatty():
+            args = (_menu_paint(args[0]),) + args[1:]
+    except Exception:
+        pass
+    return _builtins.print(*args, **kw)
+
+
+# ── 屏上排版小工具（同 xy-installer.py，CLAUDE.md 第五节「排版要整齐干净」）──────────
+def _hl(code, text):
+    return f"\033[{code}m{text}\033[0m" if _sys.stdout.isatty() else text
+
+def ui_title(text):
+    print("\n" + "=" * 60 + f"\n  {text}\n" + "=" * 60)
+
+def ui_line():
+    print("-" * 60)
+
+def ui_items(items):
+    for num, name, cur in items:
+        print(f"  {num}. {name}" + (f"　当前：{cur}" if cur not in (None, "") else ""))
+
+def ui_tip(text):
+    print("  " + _hl("1;33", f"提示：{text}"))
+
+def ui_warn(text):
+    """会让东西没掉的操作：红色粗体单独一行说清后果（CLAUDE.md 第四节）。"""
+    print("  " + _hl("1;31", f"⚠ {text}"))
+
+def ui_kv(label, value):
+    print(f"  {_hl('36', label + '：')}{value}")
+
+
+def sh(cmd, check=False):
+    r = subprocess.run(cmd, shell=True, text=True, capture_output=True)
+    if check and r.returncode:
+        raise RuntimeError((r.stderr or r.stdout).strip())
+    return r.stdout.strip()
+
+def _ask(prompt=""):
+    """交互输入：优先读 /dev/tty，使 curl|python3 管道下仍可交互。"""
+    try:
+        with open("/dev/tty", "r") as t:
+            _seen = set(_MENU_SEEN)
+            _MENU_SEEN.clear()
+            print(prompt, end="", flush=True)
+            line = t.readline()
+            if line == "":
+                raise EOFError
+            v = line.rstrip("\n").strip()
+            _ask_paint(prompt, v, _seen)
+            return v
+    except (OSError, EOFError):
+        return input(prompt).strip()
+
+def _ask_default(prompt, default, note=""):
+    """带默认值的一问：回车就用默认的。note 是补充说明，放进同一对括号里。"""
+    tail = f"回车用 {default}" if not note else f"{note}，回车用 {default}"
+    v = _ask(f"{prompt}（{tail}）: ")
+    return v or default
+
+def _fetch(url, timeout=20):
+    """GET 一个 URL，返回 bytes；失败返回 None。"""
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": HTTP_UA})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read()
+    except Exception:
+        return None
+
+
+# ── 状态读取 ──────────────────────────────────────────────────────────────────
+def _sh_rc(cmd):
+    """跑一条命令，返回 (returncode, stdout)。sh() 只回 stdout、吞 returncode，
+       拿 IP / 判登录这类「没输出就是没成」的判断得看 rc。"""
+    r = subprocess.run(cmd, shell=True, text=True, capture_output=True)
+    return r.returncode, r.stdout.strip()
+
+def _installed():
+    return shutil.which("tailscale") is not None
+
+def _version():
+    """tailscale version 第一行（"tailscale version 1.x.x …"）；没装返回 ""。"""
+    rc, out = _sh_rc("tailscale version")
+    if rc != 0 or not out:
+        return ""
+    return out.splitlines()[0].strip()
+
+def _own_ip():
+    """本机 Tailscale 内网 IP（100.64.0.0/10 段）：没登录 / 没起来返回 ""。
+       tailscale ip -4 只认已登录的节点，退出登录后就报错，正好当登录判断。"""
+    rc, out = _sh_rc("tailscale ip -4")
+    if rc != 0:
+        return ""
+    return out.splitlines()[0].strip() if out else ""
+
+def _logged_in():
+    return bool(_own_ip())
+
+def _status_json():
+    """tailscale status --json：Self（本机）+ Peer（对端字典）。拿不到返回 None，
+       调用方走纯文本 tailscale status 兜底。"""
+    rc, out = _sh_rc("tailscale status --json")
+    if rc != 0 or not out:
+        return None
+    try:
+        st = json.loads(out)
+        return st if isinstance(st, dict) else None
+    except ValueError:
+        return None
+
+def _peers(st=None):
+    """对端列表：[{ip, hostname, os, online}]；拿不到返回 None。"""
+    if st is None:
+        st = _status_json()
+    if st is None:
+        return None
+    peers = []
+    for p in (st.get("Peer") or {}).values():
+        if not isinstance(p, dict):
+            continue
+        ips = p.get("TailscaleIPs") or []
+        peers.append({"ip": ips[0] if ips else "",
+                      "hostname": p.get("HostName", ""),
+                      "os": p.get("OS", ""),
+                      "online": bool(p.get("Online"))})
+    return peers
+
+def _valid_authkey(k):
+    """登录用的 auth key：tskey-auth- 开头、够长、不带空白。API key
+       （tskey-api-…）是调接口的，登录不了，单独拦。"""
+    return bool(k) and k.startswith("tskey-auth-") and len(k) >= 20 and not re.search(r"\s", k)
+
+# ── 配置存盘（0600，不含 key）────────────────────────────────────────────────
+def _conf_load():
+    """读回上次加入时记的：{"tailscale_ip": .., "hostname": ..}。只记本机 IP 和
+       主机名——登录的 key 不在这里，tailscaled 自己的状态在 /var/lib/tailscale。"""
+    cfg = {}
+    try:
+        for line in open(TS_CONF, encoding="utf-8"):
+            k, _, v = line.strip().partition("=")
+            if k and v:
+                cfg[k.strip()] = v.strip()
+    except OSError:
+        pass
+    return cfg
+
+def _write_0600(path, text):
+    """带凭据的文件一律 0600（CLAUDE.md 第一节）：os.open 建出来就是 0600，
+       再 chmod 一道防着文件已经存在、权限是旧的。"""
+    os.makedirs(BGP_DIR, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, text.encode())
+    finally:
+        os.close(fd)
+    os.chmod(path, 0o600)
+
+def _conf_save(cfg):
+    _write_0600(TS_CONF, "".join(f"{k}={v}\n" for k, v in cfg.items()))
+
+# ── 安装 ──────────────────────────────────────────────────────────────────────
+def _dl_install_script(dest):
+    """官方安装脚本落盘：curl 先试（-f 让 404 直接失败，不把报错页当脚本存下来），
+       不行再走 urllib。两个都败就报错。跟 easytier 的 _dl_zip 一个做法：
+       curl 必须带 check=True，不然失败也当没事 return，兜底跑不到。"""
+    try:
+        sh(f"curl -fsSL --connect-timeout 10 --max-time 120 -o {shlex.quote(dest)} {shlex.quote(TS_INSTALL_URL)}", check=True)
+        if os.path.exists(dest) and os.path.getsize(dest) > 0:
+            return
+    except Exception:
+        pass
+    b = _fetch(TS_INSTALL_URL, timeout=120)
+    if b is None:
+        raise RuntimeError(f"从 Tailscale 下载安装脚本失败：{TS_INSTALL_URL}\n    （机器出不去网？换个能通的线路再来）")
+    with open(dest, "wb") as f:
+        f.write(b)
+
+def install():
+    """装 Tailscale 客户端（官方安装脚本，按系统走包管理器）。已装就跳过。"""
+    if _installed():
+        print(f"  ✔ Tailscale 已装（{_version()}）")
+        return
+    print("  下载 Tailscale 官方安装脚本…")
+    _dl_install_script("/tmp/tailscale-install.sh")
+    try:
+        sh("sh /tmp/tailscale-install.sh", check=True)
+    except RuntimeError as e:
+        raise RuntimeError("安装脚本跑失败了（装一半就停了）：\n" + str(e)[:500])
+    ver = _version()
+    if not _installed() or not ver:
+        raise RuntimeError("Tailscale 装完没找到 tailscale 命令：安装脚本可能中途失败了，重跑一次。")
+    print(f"  ✔ Tailscale 装好了（{ver}）")
+
+# ── 加入网络 ──────────────────────────────────────────────────────────────────
+def _read_key():
+    """粘 key：getpass 不回显；没 tty（比如管道里跑）就退回 _ask 并提醒会回显。"""
+    try:
+        return getpass.getpass("  粘贴 auth key（输入不回显）: ").strip()
+    except Exception:
+        print("  （这里输 key 会回显：介意的话 Ctrl-C 退出，去终端里直接跑）")
+        return _ask("  粘贴 auth key: ").strip()
+
+def join():
+    """进 tailnet：控制台 → 设置 → 钥匙 → 生成 auth key，粘过来。
+       key 只在内存里走一趟：--auth-key=file: 指一张 0600 的临时文件，跑完立刻删；
+       不写配置、不记日志、不进进程命令行（ps 看不到）。"""
+    if not _installed():
+        print("  先跑 1 安装 Tailscale。")
+        return
+    ip = _own_ip()
+    if ip:
+        print(f"  ✔ 已在网络里（本机 Tailscale IP {ip}），要换网络先跑 4 退出登录。")
+        return
+    ui_title("加入网络")
+    print("  去 Tailscale 控制台 → 设置 → 钥匙 → 生成 auth key，粘过来。")
+    print("  key 只显示一次，形如 tskey-auth-…；别拿 API key（tskey-api-… 开头）来登录。")
+    key = _read_key()
+    if not key:
+        print("  已取消，什么都没动。")
+        return
+    if key.startswith("tskey-api-"):
+        print("  这是 API key（调接口用的），登录不了：去钥匙那页重新生成 auth key。")
+        return
+    if not _valid_authkey(key):
+        print("  key 不对：得是 tskey-auth- 开头的，再去控制台复制一次。")
+        return
+    _write_0600(TS_KEY_TMP, key + "\n")
+    try:
+        sh("systemctl start tailscaled", check=False)   # 包管理器一般已经起了，起不来也不拦
+        try:
+            sh(f"tailscale up --auth-key=file:{shlex.quote(TS_KEY_TMP)}", check=True)
+        except RuntimeError as e:
+            raise RuntimeError("加入网络失败了：\n" + str(e)[:500]
+                               + "\n    key 错了、过期了，或者 tailscaled 没起来（journalctl -u tailscaled 看一眼）")
+    finally:
+        try:
+            os.remove(TS_KEY_TMP)
+        except OSError:
+            pass
+    ip = ""
+    for _ in range(10):          # 刚加进来要一两秒才拿到 IP，等一下
+        ip = _own_ip()
+        if ip:
+            break
+        time.sleep(1)
+    if not ip:
+        raise RuntimeError("加入看着是成了，但拿不到本机 Tailscale IP：跑 3 状态看一眼。")
+    st = _status_json() or {}
+    hostname = (st.get("Self") or {}).get("HostName") or socket.gethostname()
+    _conf_save({"tailscale_ip": ip, "hostname": hostname})
+    print(f"  ✔ 已加入网络（本机 Tailscale IP {ip}）")
+    ui_tip("控制台 → 设备管理 里能看到这台机器；手机也装 Tailscale、登同一个账号就进同一个网")
+
+def status():
+    """这一屏：本机状态 + 对端表。key 不在这里，印不出来，也不用印。"""
+    ui_title("Tailscale 组网 · 状态")
+    if not _installed():
+        print("  " + _hl("2", "未安装，先跑 1 安装"))
+        return
+    ver = _version()
+    if ver:
+        ui_kv("客户端版本", ver)
+    ip = _own_ip()
+    if ip:
+        st = _status_json()
+        hostname = ((st or {}).get("Self") or {}).get("HostName") or socket.gethostname()
+        ui_kv("当前状态", _hl("1;32", "已加入网络"))
+        ui_kv("本机 Tailscale IP", ip)
+        ui_kv("本机主机名", hostname)
+        peers = _peers(st)
+        if peers is None:
+            out = sh("tailscale status", check=False)
+            if out:
+                ui_line()
+                print(out)
+        elif peers:
+            ui_line()
+            for p in peers:
+                mark = _hl("1;32", "在线") if p["online"] else _hl("2", "离线")
+                print(f"  {p['ip'] or '-':<15} {p['hostname'] or '-' :<20} {p['os'] or '-' :<10} {mark}")
+        else:
+            print("  " + _hl("2", "对端是空的：别的机器还没加进来"))
+    else:
+        ui_kv("当前状态", _hl("1;31", "未加入网络"))
+        print("  " + _hl("2", "跑 2 加入网络；也可以直接跑 tailscale up，按给的链接在浏览器里登录"))
+
+def logout(assume_yes=False):
+    """退出登录：这台机器离开 tailnet，内网 IP 收回。"""
+    if not _installed() and not os.path.exists(TS_CONF):
+        print("  Tailscale 没装，不用退。")
+        return
+    if _installed() and not _own_ip():
+        print("  本机现在就没在网络里（没登录）。")
+        try:
+            os.remove(TS_CONF)
+        except OSError:
+            pass
+        return
+    ui_warn("退出登录：这台机器离开 tailnet，内网 IP 收回，别的机器就连不上它了")
+    if not assume_yes and _ask("  确认退出登录？[y/N]: ").strip().lower() not in ("y", "yes"):
+        print("  已取消，什么都没动。")
+        return
+    sh("tailscale logout", check=False)
+    try:
+        os.remove(TS_CONF)
+    except OSError:
+        pass
+    print("  ✔ 已退出登录")
+
+def uninstall(assume_yes=False):
+    """整套撤干净：退出登录 + 客户端 + 节点身份。"""
+    if not _installed() and not os.path.exists(TS_CONF) and not os.path.exists("/var/lib/tailscale"):
+        print("  Tailscale 没装，不用卸。")
+        return
+    ui_warn("Tailscale 撤掉：退出登录，客户端和节点身份一起删，内网就断了")
+    if not assume_yes and _ask("  确认卸载 Tailscale？[y/N]: ").strip().lower() not in ("y", "yes"):
+        print("  已取消，什么都没动。")
+        return
+    sh("tailscale logout", check=False)
+    for cmd in ("apt-get remove -y tailscale", "yum remove -y tailscale",
+                "dnf remove -y tailscale", "apk del tailscale"):
+        if shutil.which(cmd.split()[0]):
+            sh(cmd, check=False)
+            break
+    sh(f"rm -f {TS_CONF}", check=False)
+    sh("rm -rf /var/lib/tailscale", check=False)
+    print("  ✔ Tailscale 已卸载")
+
+def menu():
+    while True:
+        ui_title("Tailscale 组网（多台机器一个虚拟内网）")
+        ip = _own_ip() if _installed() else ""
+        if _installed():
+            ver = _version()
+            if ip:
+                st = f"已安装 {ver} · " + _hl("1;32", f"已加入 {ip}")
+            else:
+                st = f"已安装 {ver} · " + _hl("1;31", "未加入网络")
+        else:
+            st = _hl("2", "未安装")
+        ui_kv("当前状态", st)
+        ui_tip("加入网络要用 auth key：控制台 → 设置 → 钥匙 → 生成，key 只显示一次")
+        ui_line()
+        ui_items([(1, "安装 Tailscale", None),
+                  (2, "加入网络", ("已加入 " + ip) if ip else "未加入"),
+                  (3, "状态", None),
+                  (4, "退出登录", None),
+                  (5, "卸载 Tailscale", None),
+                  (0, "返回", None)])
+        c = _ask("选择: ").strip()
+        if c == "1":   install()
+        elif c == "2": join()
+        elif c == "3": status()
+        elif c == "4": logout()
+        elif c == "5": uninstall()
+        elif c in ("0", ""):
+            return
+
+def main():
+    act = sys.argv[1] if len(sys.argv) > 1 else ""
+    if act in ("remove", "uninstall"):               # 菜单 21 那边以后要接就调这个；
+        # --yes = 已经输过 yes，不再问
+        uninstall(assume_yes="--yes" in sys.argv[2:])
+    else:
+        menu()
+
+if __name__ == "__main__":
+    main()

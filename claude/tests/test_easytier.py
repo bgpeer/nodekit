@@ -385,15 +385,21 @@ PEERS_JSON["text"] = '[{"cost": "Local", "hostname": "self", "ipv4": "5.6.7.8/24
 r, out = run(et.menu, "9", "0")
 check("菜单：打了没有的编号，接着问，0 才回", r is None)
 xy = open(os.path.join(ROOT, "xy-installer.py"), encoding="utf-8").read()
-check("主菜单接上了 18 号入口",
-      "18. EasyTier 组网" in xy and 'c == "18"' in xy
-      and "EASYTIER_URL" in xy and "def easytier_menu" in xy)
+check("主菜单接上了 18 号入口（虚拟组网子菜单）",
+      "18. 虚拟组网" in xy and 'c == "18"' in xy
+      and "EASYTIER_URL" in xy and "def easytier_menu" in xy
+      and "TAILSCALE_URL" in xy and "def tailscale_menu" in xy
+      and "def vnet_menu" in xy)
 check("主菜单 18/19/20/21：印的字和分发对得上，写反了就红",
-      'elif c == "18":  easytier_menu()' in xy
+      'elif c == "18":  vnet_menu()' in xy
       and 'elif c == "19":  script_update_menu()' in xy
       and 'elif c == "20":  update_cores()' in xy
       and 'elif c == "21":  uninstall_all()' in xy
       and "19. 更新脚本" in xy and "20. 更新核心" in xy and "21. 卸载" in xy)
+check("虚拟组网子菜单：1 进 EasyTier，2 进 Tailscale，0 返回（EasyTier 入口没删）",
+      'if c == "1":   easytier_menu(); return' in xy
+      and 'elif c == "2": tailscale_menu(); return' in xy
+      and "1. EasyTier 组网" in xy and "2. Tailscale 组网" in xy)
 readme = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
 doc = os.path.join(ROOT, "docs", "18-easytier.md")
 check("README 和文档都挂上了",

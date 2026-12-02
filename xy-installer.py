@@ -190,6 +190,8 @@ MEDIA_LOCAL    = BGP_DIR + "/media-stack.py"     # 本地缓存的 media-stack.p
 MEDIA_URL      = _RAW + "media-stack.py"         # 仓库里的 media-stack.py（自建 Emby·网盘直链）
 EASYTIER_LOCAL = BGP_DIR + "/easytier.py"        # 本地缓存的 easytier.py
 EASYTIER_URL   = _RAW + "easytier.py"            # 仓库里的 easytier.py（EasyTier 组网·多台 VPS 虚拟内网）
+TAILSCALE_LOCAL = BGP_DIR + "/tailscale.py"      # 本地缓存的 tailscale.py
+TAILSCALE_URL   = _RAW + "tailscale.py"          # 仓库里的 tailscale.py（Tailscale 组网·多台机器一个虚拟内网）
 SELFDNS_FLAG   = BGP_DIR + "/selfdns.on"         # 开关：把本机自建 DNS(AdGuard DoH) 写进订阅 DNS（存在=开）
 SELFDNS_CID_FILE = BGP_DIR + "/selfdns.clientid" # AdGuard ClientID（DoH 地址末段；填进「允许的客户端」即可只放行自己）
 PRIVDNS_FILE   = BGP_DIR + "/privdns.json"       # 节点私有解析（13 → 4）：本机选的模式 / 外机 DNS 地址 / 本机私有名
@@ -8680,6 +8682,29 @@ def easytier_menu():
         print("拉取 easytier.py 失败，且本地无缓存。请检查网络。"); return
     _run_child(f"python3 {EASYTIER_LOCAL}")
 
+def tailscale_menu():
+    """打开独立的 tailscale.py 交互菜单（Tailscale 组网·多台机器一个虚拟内网）。"""
+    if not ensure_remote_script(TAILSCALE_URL, TAILSCALE_LOCAL):
+        print("拉取 tailscale.py 失败，且本地无缓存。请检查网络。"); return
+    _run_child(f"python3 {TAILSCALE_LOCAL}")
+
+def vnet_menu():
+    """主菜单 18「虚拟组网」：EasyTier 和 Tailscale 并排，各进各的独立脚本。
+       2026-12-02 仓库主人点头：原来 18 号的 EasyTier 入口整个挪进来，不删。"""
+    while True:
+        print("\n" + "=" * 60)
+        print("  虚拟组网（多台机器一个虚拟内网）")
+        print("=" * 60)
+        print("  1. EasyTier 组网（去中心化·自己定网络名和密钥）")
+        print("  2. Tailscale 组网（登账号进 tailnet·100.64 内网 IP）")
+        print("  0. 返回")
+        c = _ask("请选择: ").strip()
+        if c == "1":   easytier_menu(); return
+        elif c == "2": tailscale_menu(); return
+        elif c in ("0", ""):
+            return
+        print("无效选择。")
+
 def media_stack_menu():
     """打开独立的 media-stack.py（自建 Emby·网盘直链媒体服务器）。
 
@@ -13880,7 +13905,7 @@ def main_menu():
         print("  15. 域名证书管理（状态 / 安装 / 换域名 / 重签）")
         print("  16. 自建Emby（网盘直链媒体服务器·不影响节点）")
         print("  17. VPS线路检测（三网回程骨干 + IP纯净度）")
-        print("  18. EasyTier 组网（多台 VPS 虚拟内网）")
+        print("  18. 虚拟组网（EasyTier / Tailscale）")
         print("  19. 更新脚本（不影响节点）")
         print("  20. 更新核心（sing-box / xray）")
         print("  21. 卸载")
@@ -13911,7 +13936,7 @@ def main_menu():
         elif c == "17":
             if vps_check_menu():                 # 自己那一屏里选完了才回来：不用再停一下
                 continue
-        elif c == "18":  easytier_menu()
+        elif c == "18":  vnet_menu()
         elif c == "19":  script_update_menu()
         elif c == "20":  update_cores()
         elif c == "21":  uninstall_all()
