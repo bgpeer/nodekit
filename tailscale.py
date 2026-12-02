@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # tailscale.py —— 一键装 Tailscale、进 tailnet（多台机器一个虚拟内网）
 # 独立文件，nodekit 主脚本(xy-installer.py)通过子进程调用：
-#   python3 tailscale.py            交互菜单（安装 / 加入网络 / 状态 / 退出登录 / 卸载）
+#   python3 tailscale.py            交互菜单（安装 / 加入网络 / 状态 / 退出登录 / 卸载 / 出口节点）
 #   python3 tailscale.py remove --yes     菜单 21 那边调：整套撤干净
 #
 # 定位：Tailscale 是中心协调的 mesh VPN（WireGuard 底子）：装客户端、登同一个
@@ -15,14 +15,18 @@
 #     传给 tailscale 用 --auth-key=file: 指向一张 0600 的临时文件，跑完立刻删；
 #     不写配置、不记日志、不进进程命令行（ps 看不到）。
 #   - 节点自己的身份（/var/lib/tailscale）是 tailscaled 自己管的；本脚本只在
-#     /etc/bgpeer/tailscale.conf（0600）记一行业已加入的本机 IP 和主机名（不含 key），
-#     退出登录 / 卸载时一起删。
+#     /etc/bgpeer/tailscale.conf（0600）记已加入的本机 IP、主机名和出口节点开关
+#     （不含 key），退出登录 / 卸载时一起删。
+#   - 出口节点是开关：开先开 IP 转发、再 tailscale up --advertise-exit-node；
+#     光 advertise 还不够，控制台里要批一下（设备管理 → 这台机器 → Edit route
+#     settings → 勾 Use as exit node → 保存），手机再在 App 里选它当出口。
 import os, re, sys, json, shlex, socket, shutil, subprocess, urllib.request, time
 
-VERSION = "1.0.2"                         # 脚本版本号：改了只动最后一位（跟 net-optimize.py 一个规矩）；
+VERSION = "1.0.3"                         # 脚本版本号：改了只动最后一位（跟 net-optimize.py 一个规矩）；
                                           # ensure_remote_script 靠它认新旧，不升不降。
 BGP_DIR = "/etc/bgpeer"
-TS_CONF = BGP_DIR + "/tailscale.conf"     # 已加入的本机 IP / 主机名（0600，不含 key）
+TS_CONF = BGP_DIR + "/tailscale.conf"     # 已加入的本机 IP / 主机名 / 出口节点开关（0600，不含 key）
+TS_SYSCTL = "/etc/sysctl.d/99-tailscale.conf"   # 出口节点要开转发：持久化写这里
 TS_KEY_TMP = "/tmp/.ts-authkey"           # 传 key 用的临时文件（0600，用完立刻删）
 TS_INSTALL_URL = "https://tailscale.com/install.sh"   # 官方安装脚本
 
@@ -223,8 +227,9 @@ def _valid_authkey(k):
 
 # ── 配置存盘（0600，不含 key）────────────────────────────────────────────────
 def _conf_load():
-    """读回上次加入时记的：{"tailscale_ip": .., "hostname": ..}。只记本机 IP 和
-       主机名——登录的 key 不在这里，tailscaled 自己的状态在 /var/lib/tailscale。"""
+    """读回上次记的：{"tailscale_ip": .., "hostname": .., "exit_node": "on"/"off"}。
+       只记本机 IP、主机名和出口节点开关——登录的 key 不在这里，tailscaled 自己
+       的状态在 /var/lib/tailscale。"""
     cfg = {}
     try:
         for line in open(TS_CONF, encoding="utf-8"):
@@ -340,6 +345,69 @@ def join():
     print(f"  ✔ 已加入网络（本机 Tailscale IP {ip}）")
     ui_tip("控制台 → 设备管理 里能看到这台机器；手机也装 Tailscale、登同一个账号就进同一个网")
 
+# ── 出口节点 ────────────────────────────────────────────────────────────────
+def _enable_forwarding():
+    """出口节点要转发流量：开 IPv4/IPv6 转发，写进 sysctl.d 持久化，当场生效。
+       tailscale up --advertise-exit-node 转发没开会直接报错，先把这步做了。"""
+    try:
+        with open(TS_SYSCTL, "w", encoding="utf-8") as f:
+            f.write("net.ipv4.ip_forward = 1\nnet.ipv6.conf.all.forwarding = 1\n")
+    except OSError:
+        pass
+    sh(f"sysctl -p {shlex.quote(TS_SYSCTL)}", check=False)
+    sh("sysctl -w net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1", check=False)
+
+def _exit_conf_refresh(cfg):
+    """开关翻完：把本机 IP / 主机名也刷进配置，免得以前只用 tailscale up 加进来、
+       配置文件里还没有这两行。"""
+    ip = _own_ip()
+    if ip:
+        cfg["tailscale_ip"] = ip
+        st = _status_json() or {}
+        cfg["hostname"] = (st.get("Self") or {}).get("HostName") or socket.gethostname()
+    return cfg
+
+def exit_node():
+    """出口节点开关：这台 VPS 当出口，别的设备流量走它出去。
+       开：先开转发，再 tailscale up --advertise-exit-node；光 advertise 还不够，
+       控制台里要批一下，手机再在 Tailscale App 里选这台机器。
+       关：在用它当出口的设备会断网，问一句再关。"""
+    if not _installed():
+        print("  先跑 1 安装 Tailscale。")
+        return
+    if not _logged_in():
+        print("  先跑 2 加入网络，再来开出口节点。")
+        return
+    cfg = _conf_load()
+    on = cfg.get("exit_node") == "on"
+    ui_title("出口节点")
+    if on:
+        ui_kv("当前状态", _hl("1;32", "开着（别的设备能选这台机器当出口）"))
+        ui_warn("关掉出口节点：在用这台当出口的设备会断网")
+        if _ask("  确认关掉出口节点？[y/N]: ").strip().lower() not in ("y", "yes"):
+            print("  已取消，什么都没动。")
+            return
+        try:
+            sh("tailscale up --advertise-exit-node=false", check=True)
+        except RuntimeError as e:
+            raise RuntimeError("关出口节点失败了：\n" + str(e)[:500])
+        cfg["exit_node"] = "off"
+        _conf_save(_exit_conf_refresh(cfg))
+        print("  ✔ 出口节点已关掉")
+        return
+    print("  当前状态：关着")
+    _enable_forwarding()
+    try:
+        sh("tailscale up --advertise-exit-node", check=True)
+    except RuntimeError as e:
+        raise RuntimeError("开出口节点失败了：\n" + str(e)[:500]
+                           + "\n    转发没开？sysctl net.ipv4.ip_forward 看一眼是不是 1")
+    cfg["exit_node"] = "on"
+    _conf_save(_exit_conf_refresh(cfg))
+    print("  ✔ 出口节点已开（advertise 出去了）")
+    print("  还差一步：控制台 → 设备管理 → 这台机器 → Edit route settings → 勾选 Use as exit node → 保存，批了才能用")
+    ui_tip("手机端：Tailscale App → Exit Node → 选这台机器，手机流量就走这台 VPS 出去了")
+
 def status():
     """这一屏：本机状态 + 对端表。key 不在这里，印不出来，也不用印。"""
     ui_title("Tailscale 组网 · 状态")
@@ -356,6 +424,8 @@ def status():
         ui_kv("当前状态", _hl("1;32", "已加入网络"))
         ui_kv("本机 Tailscale IP", ip)
         ui_kv("本机主机名", hostname)
+        cfg = _conf_load()
+        ui_kv("出口节点", _hl("1;32", "开着") if cfg.get("exit_node") == "on" else _hl("2", "关着"))
         peers = _peers(st)
         if peers is None:
             out = sh("tailscale status", check=False)
@@ -430,11 +500,13 @@ def menu():
         ui_kv("当前状态", st)
         ui_tip("加入网络要用 auth key：控制台 → 设置 → 钥匙 → 生成，key 只显示一次")
         ui_line()
+        exit_cur = ("开着" if _conf_load().get("exit_node") == "on" else "关着") if ip else "未加入"
         ui_items([(1, "安装 Tailscale", None),
                   (2, "加入网络", ("已加入 " + ip) if ip else "未加入"),
                   (3, "状态", None),
                   (4, "退出登录", None),
                   (5, "卸载 Tailscale", None),
+                  (6, "出口节点", exit_cur),
                   (0, "返回", None)])
         c = _ask("选择: ").strip()
         if c == "1":   install()
@@ -442,6 +514,7 @@ def menu():
         elif c == "3": status()
         elif c == "4": logout()
         elif c == "5": uninstall()
+        elif c == "6": exit_node()
         elif c in ("0", ""):
             return
 
