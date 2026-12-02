@@ -49,11 +49,19 @@ x.BGP_DIR = tmp
 x.TS_KEY_FILE = f"{tmp}/tailscale.key"
 x.TS_SUB_FLAG = f"{tmp}/tailscale-sub.flag"
 x.TS_CONF_FILE = f"{tmp}/tailscale.conf"
+x.TS_EXIT_NODE_FILE = f"{tmp}/tailscale-exit-node"
 def set_ts_conf(txt):
     open(x.TS_CONF_FILE, "w").write(txt)
 def no_ts_conf():
     try:
         os.remove(x.TS_CONF_FILE)
+    except OSError:
+        pass
+def set_exit_node_file(data):
+    open(x.TS_EXIT_NODE_FILE, "w").write(data)
+def no_exit_file():
+    try:
+        os.remove(x.TS_EXIT_NODE_FILE)
     except OSError:
         pass
 x.sh = lambda cmd, check=True: ""
@@ -384,6 +392,52 @@ with contextlib.redirect_stdout(io.StringIO()):
     ok = x.ts_refresh()
 check("ts-refresh：没有可刷的链接回 False", ok is False)
 x.read_saved_links = _orig_links
+no_key_file()
+no_flag()
+
+print("十、存的出口节点：sing-box 的 exit_node 优先用它")
+EXIT_IP = ".".join(["100", "64", "0", "9"])   # 假的出口节点 IP，拼出来
+open(x.TS_KEY_FILE, "w").write(FAKE_KEY + "\n")
+no_flag()
+set_ts_conf(f"tailscale_ip={TS_IP}\nhostname=jp\nexit_node=on\n")
+set_exit_node_file(EXIT_IP + "\n")
+check("存的出口节点优先于本机 IP：本机也开着出口，endpoint 的 exit_node 用存的值",
+      json.loads(gen_all()[1])["endpoints"] == [{"type": "tailscale", "tag": "Tailscale", "auth_key": FAKE_KEY, "exit_node": EXIT_IP}])
+no_ts_conf()
+check("没加进网络（没 tailscale.conf）：存的值照样用，聚合机就靠它",
+      json.loads(gen_all()[1])["endpoints"] == [{"type": "tailscale", "tag": "Tailscale", "auth_key": FAKE_KEY, "exit_node": EXIT_IP}])
+set_exit_node_file("jp-node\n")
+check("存的出口节点是主机名：原样填进 exit_node",
+      json.loads(gen_all()[1])["endpoints"][0]["exit_node"] == "jp-node")
+set_exit_node_file("  \n")
+set_ts_conf(f"tailscale_ip={TS_IP}\nhostname=jp\nexit_node=on\n")
+check("存的值是空的：当没存，退回本机 IP",
+      json.loads(gen_all()[1])["endpoints"][0]["exit_node"] == TS_IP)
+set_exit_node_file(EXIT_IP + " extra\n")
+check("存的值带空白：当没存，退回本机 IP",
+      json.loads(gen_all()[1])["endpoints"][0]["exit_node"] == TS_IP)
+no_exit_file()
+no_ts_conf()
+check("都没存值、也没加进网络：endpoint 不带 exit_node（跟以前一样）",
+      "exit_node" not in json.loads(gen_all()[1])["endpoints"][0])
+set_exit_node_file(EXIT_IP + "\n")
+mh = gen_all()[0]
+check("mihomo 不动：存了出口节点，mihomo 节点还是 exit-node: auto:any，不用它",
+      'exit-node: auto:any' in mh and EXIT_IP not in mh)
+no_exit_file()
+check("助手 _tailscale_exit_node：没文件回空串", x._tailscale_exit_node() == "")
+set_exit_node_file("  \n")
+check("助手 _tailscale_exit_node：空文件回空串", x._tailscale_exit_node() == "")
+set_exit_node_file("a b\n")
+check("助手 _tailscale_exit_node：带空白回空串", x._tailscale_exit_node() == "")
+set_exit_node_file(EXIT_IP + "\n")
+check("助手 _tailscale_exit_node：存了就回存的值（去首尾空格）", x._tailscale_exit_node() == EXIT_IP)
+cfg5 = {"outbounds": [], "route": {"rules": []}}
+no_ts_conf()
+x._sb_tailscale(cfg5)
+check("sing-box 助手：没加进网络但存了出口节点，endpoint 带 exit_node=存的值",
+      cfg5["endpoints"] == [{"type": "tailscale", "tag": "Tailscale", "auth_key": FAKE_KEY, "exit_node": EXIT_IP}])
+no_exit_file()
 no_key_file()
 no_flag()
 

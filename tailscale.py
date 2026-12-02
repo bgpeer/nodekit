@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # tailscale.py —— 一键装 Tailscale、进 tailnet（多台机器一个虚拟内网）
 # 独立文件，nodekit 主脚本(xy-installer.py)通过子进程调用：
-#   python3 tailscale.py            交互菜单（安装 / 加入网络 / 状态 / 退出登录 / 卸载 / 出口节点 / 保存 Auth Key / 写入三大配置开关）
+#   python3 tailscale.py            交互菜单（安装 / 加入网络 / 状态 / 退出登录 / 卸载 / 出口节点 / 保存 Auth Key / 写入三大配置开关 / 设置出口节点）
 #   python3 tailscale.py remove --yes     菜单 21 那边调：整套撤干净
 #
 # 定位：Tailscale 是中心协调的 mesh VPN（WireGuard 底子）：装客户端、登同一个
@@ -31,14 +31,21 @@
 #     6 号开关留着，能关也能再开。光 advertise 还不够，控制台里要批一下
 #     （设备管理 → 这台机器 → Edit route settings → 勾 Use as exit node →
 #     保存），手机再在 App 里选它当出口。
+#   - sing-box 的 exit_node 只认 IP 或 MagicDNS 名，不认 mihomo 那种 auto:any：
+#     本机已加入且出口节点开着时，生成配置用本机 100.x IP；聚合机这种没加进网络
+#     的机器没有本机 IP，靠 9 号「设置出口节点」手动填一次（IP 或 MagicDNS 名，
+#     存进 /etc/bgpeer/tailscale-exit-node，0600），填了就优先用它。不用先加进
+#     网络也能设——存的是给配置用的，跟 7 号存 key 一个道理；退出登录 / 卸载时
+#     跟 key、开关一起清掉。
 import os, re, sys, json, shlex, socket, shutil, subprocess, urllib.request, time
 
-VERSION = "1.0.6"                         # 脚本版本号：改了只动最后一位（跟 net-optimize.py 一个规矩）；
+VERSION = "1.0.7"                         # 脚本版本号：改了只动最后一位（跟 net-optimize.py 一个规矩）；
                                           # ensure_remote_script 靠它认新旧，不升不降。
 BGP_DIR = "/etc/bgpeer"
 TS_CONF = BGP_DIR + "/tailscale.conf"     # 已加入的本机 IP / 主机名 / 出口节点开关（0600，不含 key）
 TS_KEY_FILE = BGP_DIR + "/tailscale.key"   # 存着的 auth key（0600，只存 key 本身）：生成三份配置时自动调用
 TS_SUB_FLAG = BGP_DIR + "/tailscale-sub.flag"   # 写入三大配置的开关（0600，写 on/off；没有=开）
+TS_EXIT_NODE_FILE = BGP_DIR + "/tailscale-exit-node"   # 存着的出口节点（0600，写 IP 或 MagicDNS 名）：sing-box 的 exit_node 用（9 号写）
 TS_SYSCTL = "/etc/sysctl.d/99-tailscale.conf"   # 出口节点要开转发：持久化写这里
 TS_KEY_TMP = "/tmp/.ts-authkey"           # 传 key 用的临时文件（0600，用完立刻删）
 TS_INSTALL_URL = "https://tailscale.com/install.sh"   # 官方安装脚本
@@ -308,6 +315,81 @@ def _remove_sub_flag():
         return True
     except OSError:
         return False
+
+# ── 出口节点（sing-box 的 exit_node 用，9 号写）────────────────────────────
+def _valid_exit_node(v):
+    """出口节点填的要么是 100.64.0.0/10 段内的 IPv4，要么是非空主机名/域名
+       （不带空白，不以点开头或结尾）。填错了生成配置时 sing-box 也连不上，
+       所以这里先拦一道。"""
+    if not v or re.search(r"\s", v):
+        return False
+    parts = v.split(".")
+    if len(parts) == 4 and all(p.isdigit() for p in parts):
+        try:
+            a, b, c, d = (int(p) for p in parts)
+        except ValueError:
+            return False
+        return a == 100 and 64 <= b <= 127 and 0 <= c <= 255 and 0 <= d <= 255
+    return not v.startswith(".") and not v.endswith(".") and ".." not in v
+
+def _save_exit_node(v):
+    """把出口节点存进 TS_EXIT_NODE_FILE（0600，IP 或 MagicDNS 名，原样存，
+       只去首尾空格）。调用方先校验过，这里只管写盘。"""
+    _write_0600(TS_EXIT_NODE_FILE, v.strip() + "\n")
+
+def _exit_node_saved():
+    """已存的出口节点（去首尾空格）：没存过、空的回 ""。"""
+    try:
+        return open(TS_EXIT_NODE_FILE, encoding="utf-8").read().strip()
+    except OSError:
+        return ""
+
+def _remove_exit_node_file():
+    """删掉存的出口节点文件：有删到回 True，没有回 False（退出登录 / 卸载时清掉）。"""
+    try:
+        os.remove(TS_EXIT_NODE_FILE)
+        return True
+    except OSError:
+        return False
+
+def set_exit_node():
+    """9 号：给 sing-box 的 exit_node 填出口节点（IP 或 MagicDNS 名）。
+       聚合机没加进网络、没有本机 IP，靠这个值告诉它出口节点是谁；设完下次
+       生成配置（03:20 或菜单 2 刷新）时 sing-box 的 exit_node 就用它。
+       不用先加进网络也能设——存的是给配置用的，跟 7 号存 key 一个道理。
+       mihomo 不用填：它用 auto:any 自动选。"""
+    cur = _exit_node_saved()
+    ui_title("设置出口节点（sing-box 用）")
+    if cur:
+        ui_kv("当前出口节点", cur)
+    else:
+        ui_kv("当前出口节点", "未设置")
+    print("  只给 sing-box 的 exit_node 用：mihomo 用 auto:any 自动选，不用填。")
+    print("  填 tailnet 里那台出口节点的 IP（100.64.0.0/10 段内）或 MagicDNS 名。")
+    ui_items([(1, "设置出口节点", None),
+              (2, "清除出口节点", None),
+              (0, "返回", None)])
+    c = _ask("选择: ").strip()
+    if c == "1":
+        v = _ask("  出口节点（IP 或主机名，空着取消）: ").strip()
+        if not v:
+            print("  已取消，什么都没动。")
+            return
+        if not _valid_exit_node(v):
+            print("  " + _hl("1;31", "填的不对：要么是 100.64.0.0/10 段内的 IP，要么是主机名/域名（不带空格），重新填。"))
+            return
+        _save_exit_node(v)
+        print(f"  ✔ 出口节点已存入（{v}），下次生成配置时 sing-box 的 exit_node 就用它")
+        ui_tip("设完去菜单 2 刷新三大配置，或等 03:20 自动生成，客户端刷新订阅就生效")
+    elif c == "2":
+        if _remove_exit_node_file():
+            print("  ✔ 出口节点已清除，生成配置时 sing-box 不再填 exit_node")
+        else:
+            print("  本来就没设，什么都没动。")
+    elif c in ("0", ""):
+        return
+    else:
+        print("  没这个编号，什么都没动。")
 
 # ── 安装 ──────────────────────────────────────────────────────────────────────
 def _dl_install_script(dest):
@@ -591,6 +673,7 @@ def logout(assume_yes=False):
         except OSError:
             pass
         _remove_sub_flag()
+        _remove_exit_node_file()
         if _remove_key_file():
             print("  存的 auth key 也一起删了，生成配置时不再带 Tailscale 节点。")
         return
@@ -604,6 +687,7 @@ def logout(assume_yes=False):
     except OSError:
         pass
     _remove_sub_flag()
+    _remove_exit_node_file()
     if _remove_key_file():
         print("  存的 auth key 也一起删了，生成配置时不再带 Tailscale 节点。")
     print("  ✔ 已退出登录")
@@ -626,6 +710,7 @@ def uninstall(assume_yes=False):
     sh(f"rm -f {TS_CONF}", check=False)
     had_key = _remove_key_file()
     _remove_sub_flag()
+    _remove_exit_node_file()
     sh("rm -rf /var/lib/tailscale", check=False)
     print("  ✔ Tailscale 已卸载" + ("（存的 auth key 也一起删了）" if had_key else ""))
 
@@ -648,6 +733,7 @@ def menu():
         key_n = _key_saved_len()
         key_cur = f"已保存（{key_n} 位）" if key_n else "未保存"
         sub_cur = "开着" if key_n and _ts_sub_on() else "关着"
+        exit_node_cur = _exit_node_saved() or "未设置"
         ui_items([(1, "安装 Tailscale", None),
                   (2, "加入网络（默认开启出口节点）", ("已加入 " + ip) if ip else "未加入"),
                   (3, "状态", None),
@@ -656,6 +742,7 @@ def menu():
                   (6, "出口节点", exit_cur),
                   (7, "保存 Auth Key（写入配置用）", key_cur),
                   (8, "写入三大配置", sub_cur),
+                  (9, "设置出口节点（sing-box 用）", exit_node_cur),
                   (0, "返回", None)])
         c = _ask("选择: ").strip()
         if c == "1":   install()
@@ -666,6 +753,7 @@ def menu():
         elif c == "6": exit_node()
         elif c == "7": save_key()
         elif c == "8": ts_sub_toggle()
+        elif c == "9": set_exit_node()
         elif c in ("0", ""):
             return
 

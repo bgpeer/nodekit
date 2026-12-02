@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""菜单 18 → 虚拟组网 → 1 Tailscale 组网：装 / 加入网络 / 状态 / 退出登录 / 卸载 / 出口节点 / 保存 Auth Key / 写入三大配置开关，
+"""菜单 18 → 虚拟组网 → 1 Tailscale 组网：装 / 加入网络 / 状态 / 退出登录 / 卸载 / 出口节点 / 保存 Auth Key / 写入三大配置开关 / 设置出口节点，
   全程不碰真服务、不联网。auth key 填一次就存进 tailscale.key（0600，只存 key 本身），
   生成三份配置时自动调用；绝不进命令行和日志。
-  用到的 IP 全是首段一位数的占位（1.2.3.4 / 5.6.7.8），安装脚本地址只从模块
-  常量里读（不写字面 URL），免得 test_claude_folder.py 当成安装人信息拦下来。
+  用到的 IP 全是首段一位数的占位（1.2.3.4 / 5.6.7.8），100.x 段的出口节点 IP
+  用 ".".join 拼出来，安装脚本地址只从模块常量里读（不写字面 URL），免得
+  test_claude_folder.py 当成安装人信息拦下来。
 """
 import os, re, io, sys, json, shutil, tempfile, contextlib, importlib.util
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -22,6 +23,7 @@ ts.TS_KEY_FILE = f"{tmp}/tailscale.key"
 ts.TS_KEY_TMP = f"{tmp}/.ts-authkey"
 ts.TS_SYSCTL = f"{tmp}/99-tailscale.conf"
 ts.TS_SUB_FLAG = f"{tmp}/tailscale-sub.flag"
+ts.TS_EXIT_NODE_FILE = f"{tmp}/tailscale-exit-node"
 
 CALLS = []
 INSTALLED = {"v": False}
@@ -146,8 +148,8 @@ check("对端解析：在线离线分得清，IP 主机名系统都对",
 STATUS_JSON["text"] = "not json"
 check("对端解析：JSON 坏了就当没拿到，不报错", ts._peers() is None)
 STATUS_JSON["text"] = PEERS
-check("版本号是 1.0.6（改了就升最后一位），ensure_remote_script 认得 VERSION 这一行",
-      ts.VERSION == "1.0.6"
+check("版本号是 1.0.7（改了就升最后一位），ensure_remote_script 认得 VERSION 这一行",
+      ts.VERSION == "1.0.7"
       and re.search(r'^(?:SCRIPT_VERSION|VERSION)\s*=\s*"([^"]+)"',
                     open(os.path.join(ROOT, "tailscale.py"), encoding="utf-8").read(), re.M).group(1) == ts.VERSION)
 
@@ -363,7 +365,7 @@ LOGGED_IN["v"] = False
 r, out = run(ts.menu, "0")
 check("菜单顶上：没加入就写未加入网络", "未加入网络" in out)
 LOGGED_IN["v"] = True
-r, out = run(ts.menu, "9", "0")
+r, out = run(ts.menu, "99", "0")
 check("菜单：打了没有的编号，接着问，0 才回", r is None)
 xy = open(os.path.join(ROOT, "xy-installer.py"), encoding="utf-8").read()
 check("主菜单接上了 18 号入口（虚拟组网子菜单）",
@@ -627,6 +629,111 @@ check("文档：8 号开关写进去了（默认开、马上重生成、关了 k
       and "默认开着" in open(doc, encoding="utf-8").read()
       and "key 本身留着" in open(doc, encoding="utf-8").read()
       and "tailscale-sub.flag" in open(doc, encoding="utf-8").read())
+print("十、设置出口节点（9 号，sing-box 的 exit_node 用）")
+EXIT_IP = ".".join(["100", "64", "0", "9"])   # 假的出口节点 IP，拼出来
+try:
+    os.remove(ts.TS_EXIT_NODE_FILE)
+except OSError:
+    pass
+check("出口节点校验：tailnet 段内的 IP、主机名、带 .example 的域名都行",
+      ts._valid_exit_node(EXIT_IP)
+      and ts._valid_exit_node("jp-node")
+      and ts._valid_exit_node("evan.example"))
+check("出口节点校验：不在 tailnet 段内的 IP、越界的段、带空格、空的、首尾带点的都不行",
+      not ts._valid_exit_node("1.2.3.4")
+      and not ts._valid_exit_node(".".join(["100", "128", "0", "1"]))
+      and not ts._valid_exit_node(".".join(["100", "64", "0", "256"]))
+      and not ts._valid_exit_node(EXIT_IP + " extra")
+      and not ts._valid_exit_node("")
+      and not ts._valid_exit_node(".bad")
+      and not ts._valid_exit_node("bad.")
+      and not ts._valid_exit_node("a..b"))
+check("没存过出口节点：回空串", ts._exit_node_saved() == "")
+ts._save_exit_node(EXIT_IP)
+check("出口节点存盘是 0600、只存值本身",
+      (os.stat(ts.TS_EXIT_NODE_FILE).st_mode & 0o777) == 0o600
+      and open(ts.TS_EXIT_NODE_FILE, encoding="utf-8").read().strip() == EXIT_IP)
+check("已存的出口节点读回来一字不差", ts._exit_node_saved() == EXIT_IP)
+check("删出口节点文件：有删到回 True，再删回 False",
+      ts._remove_exit_node_file() is True
+      and not os.path.exists(ts.TS_EXIT_NODE_FILE)
+      and ts._remove_exit_node_file() is False)
+r, out = run(ts.set_exit_node, "1", EXIT_IP)
+check("9 号设置：填 IP 就存下来（0600），印已存入和下次生成生效",
+      open(ts.TS_EXIT_NODE_FILE, encoding="utf-8").read().strip() == EXIT_IP
+      and (os.stat(ts.TS_EXIT_NODE_FILE).st_mode & 0o777) == 0o600
+      and "已存入" in out and "下次生成配置" in out)
+r, out = run(ts.set_exit_node, "1", "1.2.3.4")
+check("9 号设置：填不在 tailnet 段内的 IP，红字提示重填，旧值不动",
+      "填的不对" in out
+      and open(ts.TS_EXIT_NODE_FILE, encoding="utf-8").read().strip() == EXIT_IP)
+r, out = run(ts.set_exit_node, "1", "")
+check("9 号设置：空着取消，旧值不动",
+      "已取消" in out
+      and open(ts.TS_EXIT_NODE_FILE, encoding="utf-8").read().strip() == EXIT_IP)
+r, out = run(ts.set_exit_node, "2")
+check("9 号清除：文件没了，印已清除",
+      not os.path.exists(ts.TS_EXIT_NODE_FILE) and "已清除" in out)
+r, out = run(ts.set_exit_node, "2")
+check("9 号清除：本来就没设，什么都没动", "本来就没设" in out)
+r, out = run(ts.set_exit_node, "0")
+check("9 号：打 0 返回，什么都没动", r is None and not os.path.exists(ts.TS_EXIT_NODE_FILE))
+r, out = run(ts.set_exit_node, "5")
+check("9 号：打了没有的编号，什么都没动", "没这个编号" in out)
+INSTALLED["v"] = False
+LOGGED_IN["v"] = False
+r, out = run(ts.set_exit_node, "1", EXIT_IP)
+check("9 号：没安装、没加进网络也能设（存的是给配置用的，不是登录这台机器）",
+      open(ts.TS_EXIT_NODE_FILE, encoding="utf-8").read().strip() == EXIT_IP)
+INSTALLED["v"] = True
+LOGGED_IN["v"] = True
+r, out = run(ts.set_exit_node, "1", "jp-node")
+check("9 号设置：填主机名也行，存原样",
+      open(ts.TS_EXIT_NODE_FILE, encoding="utf-8").read().strip() == "jp-node")
+try:
+    os.remove(ts.TS_EXIT_NODE_FILE)
+except OSError:
+    pass
+r, out = run(ts.menu, "0")
+check("菜单：9 号写明了是 sing-box 用；没设过当前值写未设置",
+      "设置出口节点（sing-box 用）" in out and "未设置" in out)
+ts._save_exit_node(EXIT_IP)
+r, out = run(ts.menu, "0")
+check("菜单：9 号当前值印存着的出口节点",
+      "设置出口节点（sing-box 用）" in out and EXIT_IP in out)
+ANS[:] = ["9", "1", EXIT_IP, "0"]
+PROMPTS.clear(); CALLS.clear()
+_b = io.StringIO()
+with contextlib.redirect_stdout(_b):
+    ts.menu()
+out = _b.getvalue()
+check("菜单：9 号进设置，设完回到菜单顶上当前值就是它",
+      "已存入" in out and EXIT_IP in out)
+ts._save_key(FAKE_KEY)
+ts._ts_sub_set(False)
+ts._conf_save({"tailscale_ip": "1.2.3.4", "hostname": "testhost"})
+r, out = run(ts.logout, "y")
+check("退出登录：存的出口节点跟 key、开关一起清掉",
+      not os.path.exists(ts.TS_EXIT_NODE_FILE)
+      and not os.path.exists(ts.TS_KEY_FILE)
+      and not os.path.exists(ts.TS_SUB_FLAG))
+INSTALLED["v"] = True
+LOGGED_IN["v"] = True
+ts._save_key(FAKE_KEY)
+ts._ts_sub_set(False)
+ts._save_exit_node(EXIT_IP)
+ts._conf_save({"tailscale_ip": "1.2.3.4", "hostname": "testhost"})
+r, out = run(ts.uninstall, "y")
+check("卸载：存的出口节点跟 key、开关一起清掉",
+      not os.path.exists(ts.TS_EXIT_NODE_FILE)
+      and not os.path.exists(ts.TS_KEY_FILE)
+      and not os.path.exists(ts.TS_SUB_FLAG))
+INSTALLED["v"] = True
+LOGGED_IN["v"] = True
+check("文档：9 号写进去了（sing-box 用、不用先加进网络、清除、退出时一起清）",
+      "9 设置出口节点" in open(doc, encoding="utf-8").read()
+      and "tailscale-exit-node" in open(doc, encoding="utf-8").read()
+      and "不用先加进网络也能设" in open(doc, encoding="utf-8").read())
 ts.subprocess = _orig_sub
 
 print("\nALL PASS" if not bad else f"\nFAIL {bad}"); sys.exit(1 if bad else 0)
