@@ -199,6 +199,7 @@ PRIVDNS_MAP_FILE = BGP_DIR + "/privdns-map.json" # 本机当 DNS 机时替哪些
 GHRELAY_OFF    = BGP_DIR + "/ghrelay.off"        # 开关：规则/图标走本机 GitHub 中转（默认开；存在此文件=用户手动关了）
 GHRELAY_TOKEN_FILE = BGP_DIR + "/ghrelay.token"  # 本机中转的 token（防别人蹭；在 BGP_DIR 不在 SUB_DIR，不会被下载）
 TS_KEY_FILE = BGP_DIR + "/tailscale.key"     # 存着的 Tailscale auth key（0600，只存 key 本身；tailscale.py 菜单 2/7 写，生成三份配置时自动调用）
+TS_SUB_FLAG = BGP_DIR + "/tailscale-sub.flag"  # 开关：Tailscale 节点写进三大配置（0600，文件里写 on/off；没有=开）
 GHDL_RELAYS  = BGP_DIR + "/gh-relays.json"   # 取件用的【自己人】中转前缀（从别的机器菜单 14 复制来的）
 
 # 网络优化脚本已并入本仓库（net-optimize.py，BBR/QoS 等内核调优，依赖工具自动安装）；
@@ -5735,10 +5736,24 @@ def _mihomo_fill_names(tpl, frag):
 # 只有可重复用的 key（生成时勾了 Reusable）才值得存，一次性的加入时就花掉了；
 # 脚本从 key 本身看不出是不是可重复用，存的时候 tailscale.py 那边提醒一句。
 # 没 key 时三份配置跟现在完全一样，一个字不多。
+# 8 号开关（/etc/bgpeer/tailscale-sub.flag，写 on/off；没有=开）关着时也不带，
+# key 还留着，下次开回来不用重新粘；退出登录 / 卸载删 key 时开关状态一起清掉。
+def _ts_sub_on():
+    """Tailscale 写进三大配置的开关：文件里写着 off 才是关；没有文件、空文件、
+       写坏了都当开着（默认开；1.0.5 存了 key 的老机器升级上来也不丢节点）。
+       tailscale.py 8 号开关写这个文件（0600，写 on/off）。"""
+    try:
+        return open(TS_SUB_FLAG, encoding="utf-8").read().strip().lower() != "off"
+    except OSError:
+        return True
+
 def _tailscale_key():
     """存着的 Tailscale auth key：没有、空的、或者不是 tskey-auth- 开头的（文件被
-       改坏了）都当没有——生成配置时不带 Tailscale，也不报错。key 本身只在生成的
+       改坏了）都当没有——生成配置时不带 Tailscale，也不报错。8 号开关关着时也
+       当没有（key 还留着，下次开回来不用重新粘）。key 本身只在生成的
        那一刻读出来写进配置，绝不印出来。"""
+    if not _ts_sub_on():
+        return ""
     try:
         k = open(TS_KEY_FILE, encoding="utf-8").read().strip()
     except OSError:
@@ -9148,6 +9163,34 @@ def _privdns_regen():
             print(f"  ⚠ {FMT[e]['label']} 生成失败，保留原配置：{str(err).splitlines()[0] if str(err) else err}")
             miss += 1
     return miss
+
+def ts_refresh():
+    """tailscale.py 8 号开关调用（ts-refresh）：三份配置按当前模板重生成一遍，
+       开关状态按 TS_SUB_FLAG（没有=开）。跟「刷新三大配置」同一套 _regen_fmt
+       （不动节点、不换 token、不重启服务，失败回滚原配置）；手改过的格式不动，
+       屏上一行说明。返回 True/False：生成失败、或没有配置可刷回 False，
+       tailscale.py 那边按退出码报成功失败、开关拨回去；手改过跳过的不算
+       失败（那份是用户特意护着的，03:20 也不会盖它）。"""
+    todo = [e for e in FMT if os.path.exists(FMT[e]["file"])]
+    if not todo or not read_saved_links():
+        print("  还没有配置可刷新，先『1.安装』。"); return False
+    G["host"] = _host()
+    ylines, nodes = parse_nodes(aggregated_links())
+    if not ylines:
+        print("  ⚠ 没有可用节点，没刷新。"); return False
+    ok = True
+    for e in todo:
+        if cfg_auto_paused(e):
+            print(f"  ⚠ {FMT[e]['label']} 手改过，没刷新（要刷到「刷新三大配置」里点）")
+            continue
+        st, _which, err = _regen_fmt(e, ylines, nodes)
+        if st == "failed":
+            print(f"  ⚠ {FMT[e]['label']} 生成失败，保留原配置：{str(err).splitlines()[0] if str(err) else err}")
+            ok = False
+        else:
+            print(f"  ✔ {FMT[e]['label']} " + ("已刷新" if st == "updated" else "无变化"))
+    harden_perms()
+    return ok
 
 def _privdns_served():
     """本机替哪些外机解析 → 「2 台（🇺🇸1、🇯🇵2）」；一台没有返回「还没有」。"""
@@ -15145,6 +15188,8 @@ if __name__ == "__main__":
     if sys.argv[1] == "selfdns-toggle":  # adguard 菜单调用：开关"自建DNS写入订阅"
         selfdns_toggle()
         sys.exit(0)
+    if sys.argv[1] == "ts-refresh":      # tailscale.py 8 号开关调用：三份配置按开关状态重生成
+        sys.exit(0 if ts_refresh() else 1)
     if sys.argv[1] == "selfdns-off":     # adguard 卸载调用：若已写入则从订阅移除并刷新
         selfdns_off()
         sys.exit(0)
