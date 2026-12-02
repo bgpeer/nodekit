@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Tailscale auth key 存一次、生成配置自动调用（仓库主人 12/2）——
   「关于这个key填一次就应该存进一个沙箱里面方便写入配置进行调用」。
-  只在 /etc/bgpeer/tailscale.key（0600）存在且非空时带 Tailscale；没有 key 时
+  只在 /etc/bgpeer/tailscale.key（0600）存在且非空、并且 8 号开关开着时带 Tailscale；
+  开关关着时三份配置跟没存 key 时一个字不多，key 本身留着。没有 key 时
   三份配置跟现在完全一样，一个字不多。
   · mihomo：proxies 里加 type: tailscale 的节点 + 两条 tailnet 规则（插 private-ip 之前）；
   · sing-box：endpoints 里加 tailscale endpoint + 两条 tailnet 路由规则（插 ip_is_private 之前）；
@@ -39,6 +40,7 @@ for e, f in (("yaml", "CFG_FILE"), ("json", "SBOX_FILE"), ("conf", "SR_FILE")):
     x.FMT[e]["file"] = getattr(x, f)
 x.BGP_DIR = tmp
 x.TS_KEY_FILE = f"{tmp}/tailscale.key"
+x.TS_SUB_FLAG = f"{tmp}/tailscale-sub.flag"
 x.sh = lambda cmd, check=True: ""
 TPL = {"yaml": open(os.path.join(ROOT, "sub-template.yaml")).read(),
        "json": open(os.path.join(ROOT, "subbox-template.json")).read(),
@@ -207,5 +209,88 @@ check("小火箭助手：没有 FINAL 就追加在 [Rule] 段末",
       r.endswith("IP-CIDR," + TS_CIDR + ",TAILSCALE,no-resolve\n") and FAKE_KEY not in r)
 no_key_file()
 check("小火箭助手：没 key 原样返回", x._sr_tailscale_rule(out) == out)
+
+print("八、8 号开关：关着时三份配置跟没 key 时一个字不多")
+def no_flag():
+    try:
+        os.remove(x.TS_SUB_FLAG)
+    except OSError:
+        pass
+def set_flag(data):
+    open(x.TS_SUB_FLAG, "w").write(data)
+open(x.TS_KEY_FILE, "w").write(FAKE_KEY + "\n")
+set_flag("off\n")
+check("开关关着：_tailscale_key() 回空串（key 还留着，下次开回来不用重新粘）",
+      x._tailscale_key() == "" and open(x.TS_KEY_FILE).read().strip() == FAKE_KEY)
+mh, sb, sr = gen_all()
+check("开关关着：三份配置跟没 key 的基线逐字节相同",
+      (mh, sb, sr) == (mh0, sb0, sr0))
+no_flag()
+check("开关没文件：默认开着，_tailscale_key() 回 key",
+      x._tailscale_key() == FAKE_KEY)
+mh, sb, sr = gen_all()
+check("开关没文件：三份配置带上 Tailscale",
+      "Tailscale" in mh and "Tailscale" in sb and "TAILSCALE" in sr)
+set_flag("on\n")
+check("开关写 on：开着", x._tailscale_key() == FAKE_KEY)
+set_flag("xxx\n")
+check("开关写坏了：当开着", x._tailscale_key() == FAKE_KEY)
+set_flag("OFF\n")
+check("开关写 OFF：关着", x._tailscale_key() == "")
+no_flag()
+set_flag("off\n")
+b = io.StringIO()
+with contextlib.redirect_stdout(b):
+    x.build_subscription([LINK])
+out = b.getvalue()
+check("开关关着生成：不印带 key 的警告，三份配置不带 Tailscale",
+      "Tailscale auth key" not in out
+      and "Tailscale" not in open(x.CFG_FILE).read()
+      and "Tailscale" not in open(x.SBOX_FILE).read()
+      and "TAILSCALE" not in open(x.SR_FILE).read())
+no_key_file()
+no_flag()
+
+print("九、ts-refresh：8 号开关马上重生成三份配置")
+x.aggregated_links = lambda: [LINK]
+x.cfg_auto_paused = lambda e: False
+x.harden_perms = lambda: None
+open(x.TS_KEY_FILE, "w").write(FAKE_KEY + "\n")
+set_flag("off\n")
+b = io.StringIO()
+with contextlib.redirect_stdout(b):
+    ok = x.ts_refresh()
+check("ts-refresh（关着）：返回 True，三份配置是没 key 的基线",
+      ok is True
+      and (open(x.CFG_FILE).read(), open(x.SBOX_FILE).read(), open(x.SR_FILE).read()) == (mh0, sb0, sr0))
+no_flag()
+with contextlib.redirect_stdout(io.StringIO()):
+    ok = x.ts_refresh()
+check("ts-refresh（开着）：返回 True，三份配置又带上 Tailscale",
+      ok is True and "Tailscale" in open(x.CFG_FILE).read()
+      and "Tailscale" in open(x.SBOX_FILE).read()
+      and "TAILSCALE" in open(x.SR_FILE).read())
+x.cfg_auto_paused = lambda e: e == "conf"
+set_flag("off\n")
+with contextlib.redirect_stdout(io.StringIO()):
+    ok = x.ts_refresh()
+check("ts-refresh：手改过的格式跳过不算失败，别的格式照常刷新",
+      ok is True and "Tailscale" not in open(x.CFG_FILE).read()
+      and "TAILSCALE" in open(x.SR_FILE).read())
+x.cfg_auto_paused = lambda e: False
+_orig_regen = x._regen_fmt
+x._regen_fmt = lambda e, y, n: ("failed", None, RuntimeError("boom")) if e == "yaml" else _orig_regen(e, y, n)
+with contextlib.redirect_stdout(io.StringIO()):
+    ok = x.ts_refresh()
+check("ts-refresh：有格式生成失败回 False", ok is False)
+x._regen_fmt = _orig_regen
+_orig_links = x.read_saved_links
+x.read_saved_links = lambda: []
+with contextlib.redirect_stdout(io.StringIO()):
+    ok = x.ts_refresh()
+check("ts-refresh：没有可刷的链接回 False", ok is False)
+x.read_saved_links = _orig_links
+no_key_file()
+no_flag()
 
 print("\nALL PASS" if not bad else f"\nFAIL {bad}"); sys.exit(1 if bad else 0)

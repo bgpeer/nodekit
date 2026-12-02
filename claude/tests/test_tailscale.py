@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""菜单 18 → 虚拟组网 → 1 Tailscale 组网：装 / 加入网络 / 状态 / 退出登录 / 卸载 / 出口节点 / 保存 Auth Key，
+"""菜单 18 → 虚拟组网 → 1 Tailscale 组网：装 / 加入网络 / 状态 / 退出登录 / 卸载 / 出口节点 / 保存 Auth Key / 写入三大配置开关，
   全程不碰真服务、不联网。auth key 填一次就存进 tailscale.key（0600，只存 key 本身），
   生成三份配置时自动调用；绝不进命令行和日志。
   用到的 IP 全是首段一位数的占位（1.2.3.4 / 5.6.7.8），安装脚本地址只从模块
@@ -21,6 +21,7 @@ ts.TS_CONF = f"{tmp}/tailscale.conf"
 ts.TS_KEY_FILE = f"{tmp}/tailscale.key"
 ts.TS_KEY_TMP = f"{tmp}/.ts-authkey"
 ts.TS_SYSCTL = f"{tmp}/99-tailscale.conf"
+ts.TS_SUB_FLAG = f"{tmp}/tailscale-sub.flag"
 
 CALLS = []
 INSTALLED = {"v": False}
@@ -145,8 +146,8 @@ check("对端解析：在线离线分得清，IP 主机名系统都对",
 STATUS_JSON["text"] = "not json"
 check("对端解析：JSON 坏了就当没拿到，不报错", ts._peers() is None)
 STATUS_JSON["text"] = PEERS
-check("版本号是 1.0.5（改了就升最后一位），ensure_remote_script 认得 VERSION 这一行",
-      ts.VERSION == "1.0.5"
+check("版本号是 1.0.6（改了就升最后一位），ensure_remote_script 认得 VERSION 这一行",
+      ts.VERSION == "1.0.6"
       and re.search(r'^(?:SCRIPT_VERSION|VERSION)\s*=\s*"([^"]+)"',
                     open(os.path.join(ROOT, "tailscale.py"), encoding="utf-8").read(), re.M).group(1) == ts.VERSION)
 
@@ -480,5 +481,152 @@ check("文档：填一次存起来、存哪、生成配置怎么调、可重复�
       "tailscale.key" in open(doc, encoding="utf-8").read()
       and "可重复用" in open(doc, encoding="utf-8").read()
       and "生成配置" in open(doc, encoding="utf-8").read())
+
+print("九、写入三大配置开关（8 号）")
+class _FakeSub:
+    """装成 subprocess：ts-refresh 不真跑，只记命令、给退出码。"""
+    def __init__(self):
+        self.calls = []
+        self.rc = 0
+    def run(self, cmd, shell=True):
+        self.calls.append(cmd)
+        class _R: pass
+        r = _R(); r.returncode = self.rc
+        return r
+_fake_sub = _FakeSub()
+_orig_sub = ts.subprocess
+ts.subprocess = _fake_sub
+try:
+    os.remove(ts.TS_SUB_FLAG)
+except OSError:
+    pass
+open(f"{tmp}/xy-installer.py", "w").close()   # 主脚本文件要存在，开关才调得动 ts-refresh；这里不真跑它
+def _flag(data):
+    with open(ts.TS_SUB_FLAG, "w", encoding="utf-8") as f:
+        f.write(data)
+check("开关默认开着：没写过开关文件就是开",
+      ts._ts_sub_on())
+_flag("on\n")
+check("开关：写 on 就是开", ts._ts_sub_on())
+_flag("")
+check("开关：空文件当开", ts._ts_sub_on())
+_flag("xxx\n")
+check("开关：写坏了当开", ts._ts_sub_on())
+_flag("off\n")
+check("开关：写 off 才是关", not ts._ts_sub_on())
+_flag("OFF\n")
+check("开关：OFF（大写）也是关", not ts._ts_sub_on())
+ts._ts_sub_set(True)
+check("开关存盘：开存成 on、是 0600",
+      open(ts.TS_SUB_FLAG, encoding="utf-8").read() == "on\n"
+      and (os.stat(ts.TS_SUB_FLAG).st_mode & 0o777) == 0o600)
+ts._ts_sub_set(False)
+check("开关存盘：关存成 off",
+      open(ts.TS_SUB_FLAG, encoding="utf-8").read() == "off\n")
+try:
+    os.remove(ts.TS_KEY_FILE)
+except OSError:
+    pass
+try:
+    os.remove(ts.TS_SUB_FLAG)
+except OSError:
+    pass
+_fake_sub.calls.clear()
+r, out = run(ts.ts_sub_toggle)
+check("没存 key 时按了：提示先去 7 号，不动标志、不调主脚本",
+      "先去 7 号存 key" in out and not os.path.exists(ts.TS_SUB_FLAG)
+      and _fake_sub.calls == [])
+ts._save_key(FAKE_KEY)
+ts._ts_sub_set(True)
+_fake_sub.calls.clear()
+r, out = run(ts.ts_sub_toggle, "y")
+check("开 → 关：打 y 就关，标志写 off，马上调主脚本 ts-refresh，key 文件不动",
+      open(ts.TS_SUB_FLAG, encoding="utf-8").read() == "off\n"
+      and len(_fake_sub.calls) == 1 and "xy-installer.py" in _fake_sub.calls[0]
+      and "ts-refresh" in _fake_sub.calls[0]
+      and "已关掉" in out
+      and open(ts.TS_KEY_FILE, encoding="utf-8").read().strip() == FAKE_KEY)
+ts._ts_sub_set(True)
+_fake_sub.calls.clear()
+r, out = run(ts.ts_sub_toggle, "n")
+check("开 → 关：打 n 就取消，什么都没动、不调主脚本",
+      open(ts.TS_SUB_FLAG, encoding="utf-8").read() == "on\n"
+      and _fake_sub.calls == [] and "已取消" in out)
+ts._ts_sub_set(False)
+_fake_sub.calls.clear()
+r, out = run(ts.ts_sub_toggle)   # 关 → 开不问确认：答案没给，要是问了 run() 直接炸
+check("关 → 开：不用确认，标志写 on，马上调主脚本 ts-refresh",
+      open(ts.TS_SUB_FLAG, encoding="utf-8").read() == "on\n"
+      and len(_fake_sub.calls) == 1 and "ts-refresh" in _fake_sub.calls[0]
+      and "已打开" in out)
+os.remove(f"{tmp}/xy-installer.py")
+ts._ts_sub_set(True)
+_fake_sub.calls.clear()
+r, out = run(ts.ts_sub_toggle, "y")
+check("主脚本找不着：开关拨回去，不调它，提示从主面板进",
+      open(ts.TS_SUB_FLAG, encoding="utf-8").read() == "on\n"
+      and _fake_sub.calls == [] and "没找到主脚本" in out)
+open(f"{tmp}/xy-installer.py", "w").close()
+ts._ts_sub_set(True)
+_fake_sub.rc = 1
+_fake_sub.calls.clear()
+r, out = run(ts.ts_sub_toggle, "y")
+check("ts-refresh 失败（退出码非 0）：开关拨回去，key 不动",
+      open(ts.TS_SUB_FLAG, encoding="utf-8").read() == "on\n"
+      and "开关已拨回去" in out
+      and open(ts.TS_KEY_FILE, encoding="utf-8").read().strip() == FAKE_KEY)
+_fake_sub.rc = 0
+INSTALLED["v"] = True
+LOGGED_IN["v"] = True
+ts._conf_save({"tailscale_ip": "1.2.3.4", "hostname": "testhost"})
+ts._ts_sub_set(False)
+r, out = run(ts.logout, "y")
+check("退出登录：开关状态跟 key 一起清掉",
+      not os.path.exists(ts.TS_SUB_FLAG) and not os.path.exists(ts.TS_KEY_FILE))
+INSTALLED["v"] = True
+LOGGED_IN["v"] = True
+ts._save_key(FAKE_KEY)
+ts._ts_sub_set(False)
+r, out = run(ts.uninstall, "y")
+check("卸载：开关状态跟 key 一起清掉",
+      not os.path.exists(ts.TS_SUB_FLAG) and not os.path.exists(ts.TS_KEY_FILE))
+INSTALLED["v"] = True
+LOGGED_IN["v"] = True
+ts._save_key(FAKE_KEY)
+ts._ts_sub_set(True)
+_fake_sub.calls.clear()
+r, out = run(ts.menu, "8", "y", "0")
+check("菜单：8 号进开关，打 y 关掉，回到菜单顶上当前值变关着",
+      "写入三大配置" in out and "已关掉" in out and "关着" in out and r is None)
+ts._ts_sub_set(True)
+r, out = run(ts.menu, "0")
+check("菜单：8 号当前值开着就印开着",
+      "写入三大配置" in out and "开着" in out)
+ts._ts_sub_set(False)
+r, out = run(ts.menu, "0")
+check("菜单：8 号当前值关着就印关着",
+      "写入三大配置" in out and "关着" in out)
+try:
+    os.remove(ts.TS_KEY_FILE)
+except OSError:
+    pass
+r, out = run(ts.menu, "0")
+check("菜单：没存 key 时 8 号写关着",
+      "写入三大配置" in out and "关着" in out)
+ts._save_key(FAKE_KEY)
+ts._ts_sub_set(True)
+r, out = run(ts.status)
+check("状态：开关开着印开着",
+      "写入三大配置" in out and "开着" in out)
+ts._ts_sub_set(False)
+r, out = run(ts.status)
+check("状态：开关关着印关着",
+      "写入三大配置" in out and "关着" in out)
+check("文档：8 号开关写进去了（默认开、马上重生成、关了 key 还留着、删 key 时一起清）",
+      "8 写入三大配置" in open(doc, encoding="utf-8").read()
+      and "默认开着" in open(doc, encoding="utf-8").read()
+      and "key 本身留着" in open(doc, encoding="utf-8").read()
+      and "tailscale-sub.flag" in open(doc, encoding="utf-8").read())
+ts.subprocess = _orig_sub
 
 print("\nALL PASS" if not bad else f"\nFAIL {bad}"); sys.exit(1 if bad else 0)

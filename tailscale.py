@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # tailscale.py —— 一键装 Tailscale、进 tailnet（多台机器一个虚拟内网）
 # 独立文件，nodekit 主脚本(xy-installer.py)通过子进程调用：
-#   python3 tailscale.py            交互菜单（安装 / 加入网络 / 状态 / 退出登录 / 卸载 / 出口节点 / 保存 Auth Key）
+#   python3 tailscale.py            交互菜单（安装 / 加入网络 / 状态 / 退出登录 / 卸载 / 出口节点 / 保存 Auth Key / 写入三大配置开关）
 #   python3 tailscale.py remove --yes     菜单 21 那边调：整套撤干净
 #
 # 定位：Tailscale 是中心协调的 mesh VPN（WireGuard 底子）：装客户端、登同一个
@@ -17,6 +17,12 @@
 #     印出来；传给 tailscale 用 --auth-key=file: 指向一张 0600 的临时文件，跑完立刻删；
 #     不记日志、不进进程命令行（ps 看不到）。只有可重复用的 key（生成时勾了 Reusable）
 #     才值得存，一次性的加入时就花掉了；脚本从 key 本身看不出是不是可重复用，存的时候提醒一句。
+#   - 写入三大配置有个开关（8 号）：默认开着，重生成就带上；关了就从三份配置里拿掉，
+#     key 本身留着，下次想加回来再开就行，不用重新粘。开关状态存在
+#     /etc/bgpeer/tailscale-sub.flag（0600，写 on/off；没有=开，1.0.5 存了 key 的
+#     老机器升级上来也不丢节点），退出登录 / 卸载时跟 key 一起清掉。切完马上调主脚本
+#     ts-refresh 重生成三份配置，不是只改标志等 03:20；主脚本找不着、重生成失败，
+#     开关就拨回去，免得标志和配置对不上。
 #   - 节点自己的身份（/var/lib/tailscale）是 tailscaled 自己管的；本脚本只在
 #     /etc/bgpeer/tailscale.conf（0600）记已加入的本机 IP、主机名和出口节点开关
 #     （不含 key），退出登录 / 卸载时连 key 文件一起删。
@@ -27,11 +33,12 @@
 #     保存），手机再在 App 里选它当出口。
 import os, re, sys, json, shlex, socket, shutil, subprocess, urllib.request, time
 
-VERSION = "1.0.5"                         # 脚本版本号：改了只动最后一位（跟 net-optimize.py 一个规矩）；
+VERSION = "1.0.6"                         # 脚本版本号：改了只动最后一位（跟 net-optimize.py 一个规矩）；
                                           # ensure_remote_script 靠它认新旧，不升不降。
 BGP_DIR = "/etc/bgpeer"
 TS_CONF = BGP_DIR + "/tailscale.conf"     # 已加入的本机 IP / 主机名 / 出口节点开关（0600，不含 key）
 TS_KEY_FILE = BGP_DIR + "/tailscale.key"   # 存着的 auth key（0600，只存 key 本身）：生成三份配置时自动调用
+TS_SUB_FLAG = BGP_DIR + "/tailscale-sub.flag"   # 写入三大配置的开关（0600，写 on/off；没有=开）
 TS_SYSCTL = "/etc/sysctl.d/99-tailscale.conf"   # 出口节点要开转发：持久化写这里
 TS_KEY_TMP = "/tmp/.ts-authkey"           # 传 key 用的临时文件（0600，用完立刻删）
 TS_INSTALL_URL = "https://tailscale.com/install.sh"   # 官方安装脚本
@@ -281,6 +288,27 @@ def _remove_key_file():
     except OSError:
         return False
 
+# ── 写入三大配置的开关（0600，写 on/off；没有=开）──────────────────────────
+def _ts_sub_on():
+    """开关开着吗：文件里写着 off 才是关；没有文件、空文件、写坏了都当开着
+       （默认开；1.0.5 存了 key 的老机器升级上来也不丢节点）。"""
+    try:
+        return open(TS_SUB_FLAG, encoding="utf-8").read().strip().lower() != "off"
+    except OSError:
+        return True
+
+def _ts_sub_set(on):
+    """开关状态存盘（0600，只写 on/off 两个字）。"""
+    _write_0600(TS_SUB_FLAG, "on\n" if on else "off\n")
+
+def _remove_sub_flag():
+    """删掉开关状态文件：有删到回 True，没有回 False（退出登录 / 卸载时清掉）。"""
+    try:
+        os.remove(TS_SUB_FLAG)
+        return True
+    except OSError:
+        return False
+
 # ── 安装 ──────────────────────────────────────────────────────────────────────
 def _dl_install_script(dest):
     """官方安装脚本落盘：curl 先试（-f 让 404 直接失败，不把报错页当脚本存下来），
@@ -409,6 +437,35 @@ def save_key():
     _save_key(key)
     print("  ✔ auth key 已存入（仅 root 可读），生成配置时自动调用")
 
+# ── 写入三大配置（开关）────────────────────────────────────────────────────
+def ts_sub_toggle():
+    """8 号开关：Tailscale 节点写进三大配置 / 从三大配置里拿掉。key 本身留着，
+       下次想加回来再开就行，不用重新粘。切完马上调主脚本 ts-refresh 重生成
+       三份配置（不动节点、不换 token、失败回滚原配置），不是只改标志等 03:20；
+       主脚本找不着、重生成失败，开关就拨回去，免得标志和配置对不上。
+       关掉是拿掉东西的操作：红字说清后果、默认否，跟 6 号关出口节点一个规矩。"""
+    if not _key_saved_len():
+        print("  先去 7 号存 key，再来开这个开关。")
+        return
+    on = _ts_sub_on()
+    if on:
+        ui_warn("关掉后三大配置里不再带 Tailscale 节点，客户端刷新订阅后 tailnet 的路就没了；key 还留着，想加回来再开就行")
+        if _ask("  确认关掉写入三大配置？[y/N]: ").strip().lower() not in ("y", "yes"):
+            print("  已取消，什么都没动。")
+            return
+    _ts_sub_set(not on)
+    xy = BGP_DIR + "/xy-installer.py"
+    if not os.path.exists(xy):
+        _ts_sub_set(on)
+        print("  没找到主脚本(xy-installer.py)，请从主面板进入本菜单。")
+        return
+    r = subprocess.run(f"python3 {xy} ts-refresh", shell=True)
+    if r.returncode != 0:
+        _ts_sub_set(on)
+        print(f"  主脚本出错退出（退出码 {r.returncode}），开关已拨回去，没改动；直接跑看原因：python3 {xy} ts-refresh")
+        return
+    print(f"  ✔ 写入三大配置已{'关掉' if on else '打开'}，三份配置已刷新，客户端刷新一次订阅就是新的")
+
 # ── 出口节点 ────────────────────────────────────────────────────────────────
 def _enable_forwarding():
     """出口节点要转发流量：开 IPv4/IPv6 转发，写进 sysctl.d 持久化，当场生效。
@@ -504,6 +561,7 @@ def status():
         ui_kv("本机主机名", hostname)
         cfg = _conf_load()
         ui_kv("出口节点", _hl("1;32", "开着") if cfg.get("exit_node") == "on" else _hl("2", "关着"))
+        ui_kv("写入三大配置", _hl("1;32", "开着") if _key_saved_len() and _ts_sub_on() else _hl("2", "关着"))
         peers = _peers(st)
         if peers is None:
             out = sh("tailscale status", check=False)
@@ -532,6 +590,7 @@ def logout(assume_yes=False):
             os.remove(TS_CONF)
         except OSError:
             pass
+        _remove_sub_flag()
         if _remove_key_file():
             print("  存的 auth key 也一起删了，生成配置时不再带 Tailscale 节点。")
         return
@@ -544,6 +603,7 @@ def logout(assume_yes=False):
         os.remove(TS_CONF)
     except OSError:
         pass
+    _remove_sub_flag()
     if _remove_key_file():
         print("  存的 auth key 也一起删了，生成配置时不再带 Tailscale 节点。")
     print("  ✔ 已退出登录")
@@ -565,6 +625,7 @@ def uninstall(assume_yes=False):
             break
     sh(f"rm -f {TS_CONF}", check=False)
     had_key = _remove_key_file()
+    _remove_sub_flag()
     sh("rm -rf /var/lib/tailscale", check=False)
     print("  ✔ Tailscale 已卸载" + ("（存的 auth key 也一起删了）" if had_key else ""))
 
@@ -586,6 +647,7 @@ def menu():
         exit_cur = ("开着" if _conf_load().get("exit_node") == "on" else "关着") if ip else "未加入"
         key_n = _key_saved_len()
         key_cur = f"已保存（{key_n} 位）" if key_n else "未保存"
+        sub_cur = "开着" if key_n and _ts_sub_on() else "关着"
         ui_items([(1, "安装 Tailscale", None),
                   (2, "加入网络（默认开启出口节点）", ("已加入 " + ip) if ip else "未加入"),
                   (3, "状态", None),
@@ -593,6 +655,7 @@ def menu():
                   (5, "卸载 Tailscale", None),
                   (6, "出口节点", exit_cur),
                   (7, "保存 Auth Key（写入配置用）", key_cur),
+                  (8, "写入三大配置", sub_cur),
                   (0, "返回", None)])
         c = _ask("选择: ").strip()
         if c == "1":   install()
@@ -602,6 +665,7 @@ def menu():
         elif c == "5": uninstall()
         elif c == "6": exit_node()
         elif c == "7": save_key()
+        elif c == "8": ts_sub_toggle()
         elif c in ("0", ""):
             return
 

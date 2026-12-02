@@ -21,12 +21,16 @@
   - 光 advertise 还不够：控制台 → 设备管理 → 这台机器 → Edit route settings → 勾选 Use as exit node → 保存，批了才能用。
   - 手机端：Tailscale App → Exit Node → 选这台机器。关掉：在用它当出口的设备会断网，要确认。状态记在 `/etc/bgpeer/tailscale.conf` 里，退出登录 / 卸载时一起清掉。
 - **`7 保存 Auth Key（写入配置用）`** —— 给已经加进网络的老机器补存 key，不用重新加入：粘过来就存进同一个 `/etc/bgpeer/tailscale.key`，同样校验拒绝 API key、同样只印长度。已存过就显示"已保存（N 位）"，不显示 key。换一把就重新粘一次。
+- **`8 写入三大配置`** —— 开关：Tailscale 节点写进三大配置 / 从三大配置里拿掉。**默认开着**（只要 key 存着，重生成就带上，跟 1.0.5 一样）；没存 key 时显示关着、按了提示先去 7 号存 key。
+  - 开 → 关：马上把三份配置重生成一遍（不带 Tailscale），不是只改个标志等下次 03:20；关掉是拿掉东西的操作，要红字确认，默认否。**key 本身留着**，下次想加回来再开就行，不用重新粘。
+  - 关 → 开：马上重生成一遍（带上 Tailscale），不用确认。
+  - 开关状态存在 `/etc/bgpeer/tailscale-sub.flag`（0600，写 on/off；没有=开），状态屏（3 号）也显示它。退出登录 / 卸载删 key 时，开关状态一起清掉。
 
 手机 / 电脑上也装 Tailscale、登同一个账号，就进同一个网了。控制台 → 设备管理 里能看到每一台机器。
 
 ## auth key 存一次，生成配置自动调用
 
-key 存进 `/etc/bgpeer/tailscale.key`（0600、仅 root 可读）之后，主脚本生成三份配置时自动把它带上；没存 key 时三份配置跟现在完全一样，一个字不多。每天 03:20 的三份配置重生成也会自动带上，不用另加定时任务。
+key 存进 `/etc/bgpeer/tailscale.key`（0600、仅 root 可读）之后，主脚本生成三份配置时自动把它带上；没存 key 时三份配置跟现在完全一样，一个字不多。每天 03:20 的三份配置重生成也会自动带上，不用另加定时任务。**8 号开关关着时也不带**——三份配置跟没存 key 时一个字不多，key 本身还留着，下次开回来不用重新粘。
 
 - **mihomo YAML**：proxies 里加一个 `Tailscale` 节点（`type: tailscale`，`auth-key` 从 key 文件取，`udp: true`），再加两条规则把 tailnet 流量指过去：`IP-CIDR,100.64.0.0/10` 和 MagicDNS 的 `DOMAIN-SUFFIX,ts.net`。只让 tailnet 流量走它，别的流量保持现有分流不变。
   - 这一版**不设 exit-node、不动 MATCH**：想让手机上网走 VPS 出口，要么在 Tailscale 节点上手动加 `exit-node`，要么在 Tailscale App 里选出口节点（见上面 6 号）。
