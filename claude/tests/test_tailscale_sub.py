@@ -7,7 +7,10 @@
   · mihomo：proxies 里加 type: tailscale 的节点 + 两条 tailnet 规则（插 private-ip 之前）；
   · sing-box：endpoints 里加 tailscale endpoint + 两条 tailnet 路由规则（插 ip_is_private 之前）；
   · 小火箭：[Rule] 里加一条 tailnet 网段 → TAILSCALE 的规则（key 本身不进 .conf）。
-  这一版不设 exit-node、不动 MATCH。生成时带 key 要印一句警告（只印警告，不印 key）。
+  mihomo 节点带 exit-node: auto:any（只填 key 点它上外网会 Timeout：不配 exit-node
+  时目标不在 tailnet 路由范围内直接失败）；sing-box 的 exit_node 只认 IP 或名，
+  不认 auto:any，只在本机已加入且出口节点开着时填本机 100.x IP，否则不填。
+  不动 MATCH。生成时带 key 要印一句警告（只印警告，不印 key）。
   IP 全是文档段、拼出来写（test_claude_folder.py 守着字面量 IP），key 是占位假串。
 """
 import os, re, sys, io, json, tempfile, contextlib, importlib.util
@@ -32,6 +35,8 @@ quiet = lambda: contextlib.redirect_stdout(io.StringIO())
 FAKE_KEY = "tskey-auth-xxxxxxxxxxxxxxxx"   # 占位假 key（绝不是真 key）
 TS_CIDR = ".".join(["100", "64", "0", "0"]) + "/10"   # tailnet 网段，拼出来（test_claude_folder 守着字面量）
 DOC_IP = ".".join(["203", "0", "113", "10"])          # 文档段，拼出来
+TS_IP = ".".join(["100", "64", "0", "5"])             # 假的本机 Tailscale IP，拼出来
+BAD_IP = ".".join(["192", "0", "2", "1"])             # 不是 100.x 段的假 IP，拼出来
 
 for k in ("CFG_FILE", "SBOX_FILE", "SR_FILE", "SR_NODES_FILE", "LINKS_FILE", "HOST_FILE",
           "SELFDNS_FLAG", "SELFDNS_CID_FILE", "PRIVDNS_FILE"):
@@ -41,6 +46,14 @@ for e, f in (("yaml", "CFG_FILE"), ("json", "SBOX_FILE"), ("conf", "SR_FILE")):
 x.BGP_DIR = tmp
 x.TS_KEY_FILE = f"{tmp}/tailscale.key"
 x.TS_SUB_FLAG = f"{tmp}/tailscale-sub.flag"
+x.TS_CONF_FILE = f"{tmp}/tailscale.conf"
+def set_ts_conf(txt):
+    open(x.TS_CONF_FILE, "w").write(txt)
+def no_ts_conf():
+    try:
+        os.remove(x.TS_CONF_FILE)
+    except OSError:
+        pass
 x.sh = lambda cmd, check=True: ""
 TPL = {"yaml": open(os.path.join(ROOT, "sub-template.yaml")).read(),
        "json": open(os.path.join(ROOT, "subbox-template.json")).read(),
@@ -81,8 +94,8 @@ check("没 key：_tailscale_key() 回空串", x._tailscale_key() == "")
 print("二、有 key：mihomo YAML")
 open(x.TS_KEY_FILE, "w").write(FAKE_KEY + "\n")
 mh, sb, sr = gen_all()
-check("mihomo：proxies 里有 Tailscale 节点（type: tailscale，auth-key 从 key 文件取，udp: true）",
-      re.search(r'(?m)^  - \{name: "Tailscale", type: tailscale, auth-key: "' + re.escape(FAKE_KEY) + r'", udp: true\}$', mh)
+check("mihomo：proxies 里有 Tailscale 节点（type: tailscale，auth-key 从 key 文件取，udp: true，exit-node: auto:any）",
+      re.search(r'(?m)^  - \{name: "Tailscale", type: tailscale, auth-key: "' + re.escape(FAKE_KEY) + r'", udp: true, exit-node: auto:any\}$', mh)
       is not None)
 check("mihomo：两条 tailnet 规则都有（tailnet 网段 + ts.net，走 Tailscale）",
       "DOMAIN-SUFFIX,ts.net,Tailscale" in mh and "IP-CIDR," + TS_CIDR + ",Tailscale,no-resolve" in mh)
@@ -100,9 +113,9 @@ check("mihomo：手动分组共用的 AUTO_COMMON 不动，exclude-type 还是 d
 if yaml:
     cy = yaml.safe_load(mh)
     px = [p for p in cy["proxies"] if p.get("type") == "tailscale"]
-    check("mihomo：YAML 合法；tailscale 节点恰好一个，auth-key 对",
+    check("mihomo：YAML 合法；tailscale 节点恰好一个，auth-key 对，exit-node 是 auto:any",
           len(px) == 1 and px[0]["auth-key"] == FAKE_KEY and px[0]["name"] == "Tailscale"
-          and px[0].get("udp") is True)
+          and px[0].get("udp") is True and px[0].get("exit-node") == "auto:any")
     check("mihomo：没有分组把 Tailscale 点名进 proxies（只靠 exclude-type 拦）",
           not any("Tailscale" in (g.get("proxies") or []) for g in cy.get("proxy-groups", [])))
     grps = {g.get("name"): g for g in cy.get("proxy-groups", [])}
@@ -111,8 +124,8 @@ if yaml:
           and grps["🌍全球加速"].get("include-all") is True)
     check("mihomo：测速组（全部随机）展开后 exclude-type 带 tailscale（不拿它测速）",
           grps["♻️全部随机"].get("exclude-type") == "direct|tailscale")
-    check("mihomo：没有 exit-node（这一版不设）",
-          not any("exit-node" in p for p in cy["proxies"]))
+    check("mihomo：节点带 exit-node: auto:any（点它能上外网，不用写死某台机器的 IP）",
+          any(p.get("exit-node") == "auto:any" for p in cy["proxies"] if p.get("type") == "tailscale"))
 check("mihomo：再生成一次不叠加（规则、节点都不重复）",
       (lambda mh2: mh2.count("IP-CIDR," + TS_CIDR + ",Tailscale,no-resolve") == 1
        and mh2.count('name: "Tailscale"') == 1)(gen_all()[0]))
@@ -134,6 +147,24 @@ check("sing-box：endpoint 只进 endpoints，不进 outbounds（选择器/测�
       not any(isinstance(o, dict) and o.get("type") == "tailscale" for o in cj["outbounds"])
       and not any("Tailscale" in str(o.get("outbounds", []))
                   for o in cj["outbounds"] if isinstance(o, dict) and o.get("type") in ("selector", "urltest")))
+check("sing-box：没加进网络（没 tailscale.conf）时 endpoint 不带 exit_node",
+      "exit_node" not in eps[0])
+set_ts_conf(f"tailscale_ip={TS_IP}\nhostname=jp\nexit_node=on\n")
+check("sing-box：本机已加入且出口节点开着，endpoint 带 exit_node=本机 100.x IP",
+      json.loads(gen_all()[1])["endpoints"] == [{"type": "tailscale", "tag": "Tailscale", "auth_key": FAKE_KEY, "exit_node": TS_IP}])
+set_ts_conf(f"tailscale_ip={TS_IP}\nhostname=jp\nexit_node=off\n")
+check("sing-box：出口节点关着，endpoint 不带 exit_node",
+      "exit_node" not in json.loads(gen_all()[1])["endpoints"][0])
+set_ts_conf(f"tailscale_ip={BAD_IP}\nhostname=jp\nexit_node=on\n")
+check("sing-box：tailscale.conf 里的 IP 不是 100.x 段，当没加进网络，不带 exit_node",
+      "exit_node" not in json.loads(gen_all()[1])["endpoints"][0])
+check("助手 _ts_local_exit_ip：IP 不是 100.x 段回空串", x._ts_local_exit_ip() == "")
+set_ts_conf(f"tailscale_ip={TS_IP}\nhostname=jp\nexit_node=on\n")
+check("助手 _ts_local_exit_ip：已加入且出口开着回本机 IP", x._ts_local_exit_ip() == TS_IP)
+set_ts_conf(f"tailscale_ip={TS_IP}\nhostname=jp\nexit_node=off\n")
+check("助手 _ts_local_exit_ip：出口关着回空串", x._ts_local_exit_ip() == "")
+no_ts_conf()
+check("助手 _ts_local_exit_ip：没文件回空串", x._ts_local_exit_ip() == "")
 check("sing-box：再生成一次不叠加",
       (lambda sb2: json.loads(sb2)["endpoints"] == eps)(gen_all()[1]))
 
@@ -219,10 +250,17 @@ check("mihomo 助手：block 式写法也只补测速组（type: url-test 下面
       and "name: 全球加速\n    type: select\n    include-all: true\n    exclude-type: direct\n" in r)
 cfg = {"outbounds": [], "route": {"rules": [{"ip_is_private": True, "outbound": "🎯直连"}]}}
 open(x.TS_KEY_FILE, "w").write(FAKE_KEY + "\n")
+no_ts_conf()
 x._sb_tailscale(cfg)
 check("sing-box 助手：没有 endpoints 段也建得起来，规则插在 ip_is_private 之前",
       cfg["endpoints"] == [{"type": "tailscale", "tag": "Tailscale", "auth_key": FAKE_KEY}]
       and cfg["route"]["rules"][0] == {"ip_cidr": [TS_CIDR], "outbound": "Tailscale"})
+set_ts_conf(f"tailscale_ip={TS_IP}\nhostname=jp\nexit_node=on\n")
+cfg3 = {"outbounds": [], "route": {"rules": []}}
+x._sb_tailscale(cfg3)
+check("sing-box 助手：本机出口开着，endpoint 带 exit_node=本机 IP",
+      cfg3["endpoints"] == [{"type": "tailscale", "tag": "Tailscale", "auth_key": FAKE_KEY, "exit_node": TS_IP}])
+no_ts_conf()
 no_key_file()
 cfg2 = {"outbounds": [], "route": {"rules": []}}
 x._sb_tailscale(cfg2)
