@@ -200,6 +200,7 @@ GHRELAY_OFF    = BGP_DIR + "/ghrelay.off"        # 开关：规则/图标走本�
 GHRELAY_TOKEN_FILE = BGP_DIR + "/ghrelay.token"  # 本机中转的 token（防别人蹭；在 BGP_DIR 不在 SUB_DIR，不会被下载）
 TS_KEY_FILE = BGP_DIR + "/tailscale.key"     # 存着的 Tailscale auth key（0600，只存 key 本身；tailscale.py 菜单 2/7 写，生成三份配置时自动调用）
 TS_SUB_FLAG = BGP_DIR + "/tailscale-sub.flag"  # 开关：Tailscale 节点写进三大配置（0600，文件里写 on/off；没有=开）
+TS_CONF_FILE = BGP_DIR + "/tailscale.conf"    # 本机 Tailscale 状态（0600）：tailscale_ip / hostname / exit_node；tailscale.py 维护，不含 key
 GHDL_RELAYS  = BGP_DIR + "/gh-relays.json"   # 取件用的【自己人】中转前缀（从别的机器菜单 14 复制来的）
 
 # 网络优化脚本已并入本仓库（net-optimize.py，BBR/QoS 等内核调优，依赖工具自动安装）；
@@ -5730,8 +5731,13 @@ def _mihomo_fill_names(tpl, frag):
 # ── Tailscale 写进三份配置 ───────────────────────────────────────────────────
 # auth key 填一次就存进 /etc/bgpeer/tailscale.key（0600，只存 key 本身；tailscale.py
 # 菜单 2 加入成功自动存、7 号补存，4 退出登录 / 5 卸载时删）。生成三份配置时自动调用：
-#   · mihomo：proxies 里加 type: tailscale 的节点 + 两条 tailnet 规则；
+#   · mihomo：proxies 里加 type: tailscale 的节点 + 两条 tailnet 规则；节点带
+#     exit-node: auto:any——只填 key 只能进 tailnet，上外网必须配 exit-node
+#     （官方文档：不配时目标不在 tailnet 路由范围内直接失败，不回落直连），
+#     auto:any 让它自动选 tailnet 里可用的出口节点，不用写死某台机器的 IP；
 #   · sing-box：endpoints 里加 tailscale endpoint + 两条 tailnet 路由规则；
+#     sing-box 的 exit_node 只认 IP 或 MagicDNS 名（底层 SetExitNodeIP），不认
+#     auto:any，所以只在本机已加入且出口节点开着时填本机 100.x IP，否则不填；
 #   · 小火箭：[Rule] 里加一条 100.64.0.0/10 → TAILSCALE（key 本身不进 .conf）。
 # 只有可重复用的 key（生成时勾了 Reusable）才值得存，一次性的加入时就花掉了；
 # 脚本从 key 本身看不出是不是可重复用，存的时候 tailscale.py 那边提醒一句。
@@ -5767,8 +5773,13 @@ _TS_DOMAIN = "ts.net"           # Tailscale MagicDNS 后缀
 def _mihomo_ts_proxy(key):
     """mihomo 的 Tailscale 节点（type: tailscale，mihomo v1.19.25+ 才有）：
        只进 proxies 列表；分组里的 include-all 会把它扫进去，所以生成时再把
-       各组的 exclude-type 补上 tailscale（见 _mihomo_tailscale）。"""
-    return f'  - {{name: "{_TS_NAME}", type: tailscale, auth-key: "{key}", udp: true}}'
+       各组的 exclude-type 补上 tailscale（见 _mihomo_tailscale）。
+       exit-node: auto:any——只填 key 只能进 tailnet，面板里点它测速（公网地址）
+       必然 Timeout；配了 exit-node 才能上外网，auto:any 自动选 tailnet 里可用
+       的出口节点，不用写死某台机器的 IP（聚合机没加进网络，写不了自己的 IP）。
+       tailnet 里没有任何出口节点时，点它上外网还是失败（只走 tailnet 内流量
+       不受影响）；第一次连超时是正常的，节点是懒启动，多试一次就行。"""
+    return f'  - {{name: "{_TS_NAME}", type: tailscale, auth-key: "{key}", udp: true, exit-node: auto:any}}'
 
 def _mihomo_tailscale(tpl, key):
     """mihomo：有存的 auth key 才调——插两条 tailnet 规则、只给测速组的 exclude-type 补上 tailscale。
@@ -5818,6 +5829,34 @@ def _mihomo_tailscale(tpl, key):
         out.append(line)
     return "\n".join(out)
 
+def _ts_local_exit_ip():
+    """本机 Tailscale 出口节点 IP：本机已加入且出口节点开着才返回本机 100.x IP，
+       否则返回 ""。只给 sing-box 的 exit_node 用——sing-box 的 exit_node 只认
+       IP 或 MagicDNS 名（底层 SetExitNodeIP，auto:any 走另一条 AutoExitNode
+       字段，sing-box 没设），不认 auto:any；聚合机这种没加进网络的机器没有本机
+       IP，宁缺毋滥、不填（只走 tailnet 内流量不受影响）。"""
+    try:
+        conf = {}
+        for line in open(TS_CONF_FILE, encoding="utf-8"):
+            k, _, v = line.strip().partition("=")
+            if k and v:
+                conf[k.strip()] = v.strip()
+    except OSError:
+        return ""
+    if conf.get("exit_node") != "on":
+        return ""
+    ip = conf.get("tailscale_ip", "")
+    parts = ip.split(".")
+    if len(parts) != 4 or parts[0] != "100":
+        return ""
+    try:
+        if not 64 <= int(parts[1]) <= 127:
+            return ""
+        int(parts[2]); int(parts[3])
+    except ValueError:
+        return ""
+    return ip
+
 def _sb_tailscale(cfg):
     """sing-box：有存的 auth key 才动——endpoints 里加 tailscale endpoint，
        route.rules 里加 tailnet 规则（100.64.0.0/10 + ts.net 域名，走 endpoint 的 tag）。
@@ -5825,7 +5864,9 @@ def _sb_tailscale(cfg):
        outbounds 展开，扫不到它；路由规则里直接写它的 tag 就能指过去（route 规则的
        outbound 可以指 endpoint 的 tag）。
        规则插在第一条带 outbound / rule_set 的规则之前：后面的 ip_is_private 和
-       private-ip 规则集都会命中 100.64.0.0/10，插在它们后面就走直连了。"""
+       private-ip 规则集都会命中 100.64.0.0/10，插在它们后面就走直连了。
+       exit_node 只在本机已加入且出口节点开着时填本机 100.x IP（见 _ts_local_exit_ip）：
+       不填时点它上外网一样 Timeout，只走 tailnet 内流量不受影响。"""
     key = _tailscale_key()
     if not key:
         return
@@ -5833,7 +5874,11 @@ def _sb_tailscale(cfg):
     if not isinstance(eps, list):
         eps = cfg["endpoints"] = []
     if not any(isinstance(e, dict) and e.get("tag") == _TS_NAME for e in eps):
-        eps.append({"type": "tailscale", "tag": _TS_NAME, "auth_key": key})
+        ep = {"type": "tailscale", "tag": _TS_NAME, "auth_key": key}
+        exit_ip = _ts_local_exit_ip()
+        if exit_ip:
+            ep["exit_node"] = exit_ip
+        eps.append(ep)
     route = cfg.get("route")
     if not isinstance(route, dict):
         return
