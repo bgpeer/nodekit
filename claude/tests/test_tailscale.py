@@ -133,8 +133,8 @@ check("对端解析：在线离线分得清，IP 主机名系统都对",
 STATUS_JSON["text"] = "not json"
 check("对端解析：JSON 坏了就当没拿到，不报错", ts._peers() is None)
 STATUS_JSON["text"] = PEERS
-check("版本号是 1.0.1（改了就升最后一位），ensure_remote_script 认得 VERSION 这一行",
-      ts.VERSION == "1.0.1"
+check("版本号是 1.0.2（改了就升最后一位），ensure_remote_script 认得 VERSION 这一行",
+      ts.VERSION == "1.0.2"
       and re.search(r'^(?:SCRIPT_VERSION|VERSION)\s*=\s*"([^"]+)"',
                     open(os.path.join(ROOT, "tailscale.py"), encoding="utf-8").read(), re.M).group(1) == ts.VERSION)
 
@@ -216,6 +216,21 @@ check("key 空着：取消，什么都没动", not LOGGED_IN["v"] and "已取消
 r, out = run(ts.join, keys=["tskey-api-abcdefgh1234567890"])
 check("粘了 API key：拦下来，说这是调接口用的、登录不了",
       not LOGGED_IN["v"] and "API key" in out and not any("tailscale up" in c for c in CALLS))
+check("粘了 API key：没接终端时提示是纯文本（_hl 只在 tty 上色）",
+      "\033[" not in out)
+class _TtyOut(io.StringIO):
+    """装成终端：isatty() 为真，_hl 才会上色。"""
+    def isatty(self):
+        return True
+_b = _TtyOut()
+ANS[:] = ["tskey-api-abcdefgh1234567890"]
+PROMPTS.clear(); CALLS.clear()
+with contextlib.redirect_stdout(_b):
+    ts.join()
+out = _b.getvalue()
+check("粘了 API key：提示是红的（1;31），文案一个字没变",
+      "\033[1;31m这是 API key（调接口用的），登录不了：去钥匙那页重新生成 auth key。\033[0m" in out
+      and not LOGGED_IN["v"] and not any("tailscale up" in c for c in CALLS))
 r, out = run(ts.join, keys=["bad-key"])
 check("key 不对：拦下来，不跑 tailscale up",
       not LOGGED_IN["v"] and "key 不对" in out and not any("tailscale up" in c for c in CALLS))
