@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # tailscale.py —— 一键装 Tailscale、进 tailnet（多台机器一个虚拟内网）
 # 独立文件，nodekit 主脚本(xy-installer.py)通过子进程调用：
-#   python3 tailscale.py            交互菜单（安装 / 加入网络 / 状态 / 退出登录 / 卸载 / 出口节点）
+#   python3 tailscale.py            交互菜单（安装 / 加入网络 / 状态 / 退出登录 / 卸载 / 出口节点 / 保存 Auth Key）
 #   python3 tailscale.py remove --yes     菜单 21 那边调：整套撤干净
 #
 # 定位：Tailscale 是中心协调的 mesh VPN（WireGuard 底子）：装客户端、登同一个
@@ -10,13 +10,16 @@
 #   账号（Google / GitHub 之类登录），节点归这个账号的 tailnet 管。
 #   - 登录只有两种：交互式浏览器登录（tailscale up 给链接），或 auth key
 #     （控制台 设置 → 钥匙 生成）。Tailscale 没有账号密码登录，别加密码框。
-#   - auth key 只在内存里走一趟：粘贴时可见输入（仓库主人要求：不回显看不见、
-#     不知道粘没粘上），读到只印长度（"已输入 N 位"），绝不把 key 本身印出来；
-#     传给 tailscale 用 --auth-key=file: 指向一张 0600 的临时文件，跑完立刻删；
-#     不写配置、不记日志、不进进程命令行（ps 看不到）。
+#   - auth key 填一次就存起来：加入网络成功后自动存进 /etc/bgpeer/tailscale.key
+#     （0600，只存 key 本身），主脚本生成三份配置时自动调用，不用每次重填；
+#     7 号「保存 Auth Key」是给已加入的老机器补存的。粘贴时可见输入（仓库主人要求：
+#     不回显看不见、不知道粘没粘上），读到只印长度（"已输入 N 位"），绝不把 key 本身
+#     印出来；传给 tailscale 用 --auth-key=file: 指向一张 0600 的临时文件，跑完立刻删；
+#     不记日志、不进进程命令行（ps 看不到）。只有可重复用的 key（生成时勾了 Reusable）
+#     才值得存，一次性的加入时就花掉了；脚本从 key 本身看不出是不是可重复用，存的时候提醒一句。
 #   - 节点自己的身份（/var/lib/tailscale）是 tailscaled 自己管的；本脚本只在
 #     /etc/bgpeer/tailscale.conf（0600）记已加入的本机 IP、主机名和出口节点开关
-#     （不含 key），退出登录 / 卸载时一起删。
+#     （不含 key），退出登录 / 卸载时连 key 文件一起删。
 #   - 出口节点默认开：加入网络成功就顺手开（先开 IP 转发、再 tailscale up
 #     --advertise-exit-node），不用再单独跑 6；开不起来只报一声，不影响加入，
 #     6 号开关留着，能关也能再开。光 advertise 还不够，控制台里要批一下
@@ -24,10 +27,11 @@
 #     保存），手机再在 App 里选它当出口。
 import os, re, sys, json, shlex, socket, shutil, subprocess, urllib.request, time
 
-VERSION = "1.0.4"                         # 脚本版本号：改了只动最后一位（跟 net-optimize.py 一个规矩）；
+VERSION = "1.0.5"                         # 脚本版本号：改了只动最后一位（跟 net-optimize.py 一个规矩）；
                                           # ensure_remote_script 靠它认新旧，不升不降。
 BGP_DIR = "/etc/bgpeer"
 TS_CONF = BGP_DIR + "/tailscale.conf"     # 已加入的本机 IP / 主机名 / 出口节点开关（0600，不含 key）
+TS_KEY_FILE = BGP_DIR + "/tailscale.key"   # 存着的 auth key（0600，只存 key 本身）：生成三份配置时自动调用
 TS_SYSCTL = "/etc/sysctl.d/99-tailscale.conf"   # 出口节点要开转发：持久化写这里
 TS_KEY_TMP = "/tmp/.ts-authkey"           # 传 key 用的临时文件（0600，用完立刻删）
 TS_INSTALL_URL = "https://tailscale.com/install.sh"   # 官方安装脚本
@@ -256,6 +260,27 @@ def _write_0600(path, text):
 def _conf_save(cfg):
     _write_0600(TS_CONF, "".join(f"{k}={v}\n" for k, v in cfg.items()))
 
+# ── auth key 存盘（0600，只存 key 本身）────────────────────────────────────────
+def _save_key(key):
+    """把 auth key 存进 TS_KEY_FILE：主脚本生成三份配置时自动调用，不用每次重填。
+       调用方先校验过（可见输入、只印长度、API key 拦下来），这里只管写盘。"""
+    _write_0600(TS_KEY_FILE, key.strip() + "\n")
+
+def _key_saved_len():
+    """已存的 key 有几位（只回长度，key 本身绝不回出来）：没存过回 0。"""
+    try:
+        return len(open(TS_KEY_FILE, encoding="utf-8").read().strip())
+    except OSError:
+        return 0
+
+def _remove_key_file():
+    """删掉存的 key 文件：有删到回 True（调用方好说明一句），没有回 False。"""
+    try:
+        os.remove(TS_KEY_FILE)
+        return True
+    except OSError:
+        return False
+
 # ── 安装 ──────────────────────────────────────────────────────────────────────
 def _dl_install_script(dest):
     """官方安装脚本落盘：curl 先试（-f 让 404 直接失败，不把报错页当脚本存下来），
@@ -297,8 +322,9 @@ def _read_key():
 
 def join():
     """进 tailnet：控制台 → 设置 → 钥匙 → 生成 auth key，粘过来。
-       key 只在内存里走一趟：--auth-key=file: 指一张 0600 的临时文件，跑完立刻删；
-       不写配置、不记日志、不进进程命令行（ps 看不到）。"""
+       传给 tailscale 用 --auth-key=file: 指一张 0600 的临时文件，跑完立刻删；
+       不记日志、不进进程命令行（ps 看不到）。加入成功后 key 自动存进
+       /etc/bgpeer/tailscale.key（0600，只存 key 本身），生成配置时自动调用。"""
     if not _installed():
         print("  先跑 1 安装 Tailscale。")
         return
@@ -353,7 +379,35 @@ def join():
         print("  " + _hl("1;31", "出口节点没默认开起来（加入网络本身是好的）：") + err[:200])
         ui_tip("跑 6 出口节点再开一次")
     _conf_save(cfg)
+    _save_key(key)   # 加入成功了才存：这次填的 key 留下来，生成配置时自动调用
+    print("  ✔ auth key 已存入（仅 root 可读），生成配置时自动调用")
+    ui_tip("请确认这把 key 是可重复用的（生成时勾了 Reusable）：一次性的加入时就花掉了，存了也没用")
     ui_tip("控制台 → 设备管理 里能看到这台机器；手机也装 Tailscale、登同一个账号就进同一个网")
+
+# ── 保存 Auth Key（给已加入的老机器补存）──────────────────────────────────────
+def save_key():
+    """补存 auth key：已经加进网络的机器，不用重新加入也能把 key 存下来，
+       生成配置时自动调用。跟 join 里一样的校验：可见输入、只印长度、API key 拦下来。
+       key 不用先加进网络也能存——存的是给配置用的，不是要登录这台机器。"""
+    n = _key_saved_len()
+    if n:
+        print(f"  已保存（{n} 位）：生成配置时自动调用。换一把就重新粘一次。")
+    ui_title("保存 Auth Key（写入配置用）")
+    print("  去 Tailscale 控制台 → 设置 → 钥匙 → 生成 auth key，粘过来。")
+    print("  只存可重复用的 key（生成时勾了 Reusable）：一次性的加入时就花掉了，存了也没用。")
+    key = _read_key()
+    print(f"  已输入 {len(key)} 位")   # 只印长度：让粘的人确认粘上了，key 本身绝不印出来
+    if not key:
+        print("  已取消，什么都没动。")
+        return
+    if key.startswith("tskey-api-"):
+        print("  " + _hl("1;31", "这是 API key（调接口用的），登录不了：去钥匙那页重新生成 auth key。"))
+        return
+    if not _valid_authkey(key):
+        print("  key 不对：得是 tskey-auth- 开头的，再去控制台复制一次。")
+        return
+    _save_key(key)
+    print("  ✔ auth key 已存入（仅 root 可读），生成配置时自动调用")
 
 # ── 出口节点 ────────────────────────────────────────────────────────────────
 def _enable_forwarding():
@@ -478,6 +532,8 @@ def logout(assume_yes=False):
             os.remove(TS_CONF)
         except OSError:
             pass
+        if _remove_key_file():
+            print("  存的 auth key 也一起删了，生成配置时不再带 Tailscale 节点。")
         return
     ui_warn("退出登录：这台机器离开 tailnet，内网 IP 收回，别的机器就连不上它了")
     if not assume_yes and _ask("  确认退出登录？[y/N]: ").strip().lower() not in ("y", "yes"):
@@ -488,6 +544,8 @@ def logout(assume_yes=False):
         os.remove(TS_CONF)
     except OSError:
         pass
+    if _remove_key_file():
+        print("  存的 auth key 也一起删了，生成配置时不再带 Tailscale 节点。")
     print("  ✔ 已退出登录")
 
 def uninstall(assume_yes=False):
@@ -506,8 +564,9 @@ def uninstall(assume_yes=False):
             sh(cmd, check=False)
             break
     sh(f"rm -f {TS_CONF}", check=False)
+    had_key = _remove_key_file()
     sh("rm -rf /var/lib/tailscale", check=False)
-    print("  ✔ Tailscale 已卸载")
+    print("  ✔ Tailscale 已卸载" + ("（存的 auth key 也一起删了）" if had_key else ""))
 
 def menu():
     while True:
@@ -525,12 +584,15 @@ def menu():
         ui_tip("加入网络要用 auth key：控制台 → 设置 → 钥匙 → 生成，key 只显示一次")
         ui_line()
         exit_cur = ("开着" if _conf_load().get("exit_node") == "on" else "关着") if ip else "未加入"
+        key_n = _key_saved_len()
+        key_cur = f"已保存（{key_n} 位）" if key_n else "未保存"
         ui_items([(1, "安装 Tailscale", None),
                   (2, "加入网络（默认开启出口节点）", ("已加入 " + ip) if ip else "未加入"),
                   (3, "状态", None),
                   (4, "退出登录", None),
                   (5, "卸载 Tailscale", None),
                   (6, "出口节点", exit_cur),
+                  (7, "保存 Auth Key（写入配置用）", key_cur),
                   (0, "返回", None)])
         c = _ask("选择: ").strip()
         if c == "1":   install()
@@ -539,6 +601,7 @@ def menu():
         elif c == "4": logout()
         elif c == "5": uninstall()
         elif c == "6": exit_node()
+        elif c == "7": save_key()
         elif c in ("0", ""):
             return
 
