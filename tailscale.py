@@ -19,7 +19,7 @@
 #     退出登录 / 卸载时一起删。
 import os, re, sys, json, shlex, socket, shutil, subprocess, urllib.request, time
 
-VERSION = "1.0.1"                         # 脚本版本号：改了只动最后一位（跟 net-optimize.py 一个规矩）；
+VERSION = "1.0.2"                         # 脚本版本号：改了只动最后一位（跟 net-optimize.py 一个规矩）；
                                           # ensure_remote_script 靠它认新旧，不升不降。
 BGP_DIR = "/etc/bgpeer"
 TS_CONF = BGP_DIR + "/tailscale.conf"     # 已加入的本机 IP / 主机名（0600，不含 key）
@@ -308,7 +308,7 @@ def join():
         print("  已取消，什么都没动。")
         return
     if key.startswith("tskey-api-"):
-        print("  这是 API key（调接口用的），登录不了：去钥匙那页重新生成 auth key。")
+        print("  " + _hl("1;31", "这是 API key（调接口用的），登录不了：去钥匙那页重新生成 auth key。"))
         return
     if not _valid_authkey(key):
         print("  key 不对：得是 tskey-auth- 开头的，再去控制台复制一次。")
