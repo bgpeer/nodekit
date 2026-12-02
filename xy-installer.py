@@ -201,6 +201,7 @@ GHRELAY_TOKEN_FILE = BGP_DIR + "/ghrelay.token"  # 本机中转的 token（防�
 TS_KEY_FILE = BGP_DIR + "/tailscale.key"     # 存着的 Tailscale auth key（0600，只存 key 本身；tailscale.py 菜单 2/7 写，生成三份配置时自动调用）
 TS_SUB_FLAG = BGP_DIR + "/tailscale-sub.flag"  # 开关：Tailscale 节点写进三大配置（0600，文件里写 on/off；没有=开）
 TS_CONF_FILE = BGP_DIR + "/tailscale.conf"    # 本机 Tailscale 状态（0600）：tailscale_ip / hostname / exit_node；tailscale.py 维护，不含 key
+TS_EXIT_NODE_FILE = BGP_DIR + "/tailscale-exit-node"  # 存着的出口节点（0600，写 IP 或 MagicDNS 名）：sing-box 的 exit_node 用（tailscale.py 菜单 9 写）
 GHDL_RELAYS  = BGP_DIR + "/gh-relays.json"   # 取件用的【自己人】中转前缀（从别的机器菜单 14 复制来的）
 
 # 网络优化脚本已并入本仓库（net-optimize.py，BBR/QoS 等内核调优，依赖工具自动安装）；
@@ -5737,7 +5738,9 @@ def _mihomo_fill_names(tpl, frag):
 #     auto:any 让它自动选 tailnet 里可用的出口节点，不用写死某台机器的 IP；
 #   · sing-box：endpoints 里加 tailscale endpoint + 两条 tailnet 路由规则；
 #     sing-box 的 exit_node 只认 IP 或 MagicDNS 名（底层 SetExitNodeIP），不认
-#     auto:any，所以只在本机已加入且出口节点开着时填本机 100.x IP，否则不填；
+#     auto:any：优先用 9 号存的出口节点（/etc/bgpeer/tailscale-exit-node，
+#     聚合机没加进网络、没有本机 IP 时靠它），没有存值时才用本机已加入且出口
+#     节点开着的本机 100.x IP，都没有就不填；
 #   · 小火箭：[Rule] 里加一条 100.64.0.0/10 → TAILSCALE（key 本身不进 .conf）。
 # 只有可重复用的 key（生成时勾了 Reusable）才值得存，一次性的加入时就花掉了；
 # 脚本从 key 本身看不出是不是可重复用，存的时候 tailscale.py 那边提醒一句。
@@ -5830,6 +5833,16 @@ def _mihomo_tailscale(tpl, key):
         out.append(line)
     return "\n".join(out)
 
+def _tailscale_exit_node():
+    """9 号存的出口节点（IP 或 MagicDNS 名）：聚合机这种没加进网络的机器没有
+       本机 IP，靠这个值告诉 sing-box 的 exit_node 用哪台出口节点。没存过、
+       空的、带空白的都当没有——生成配置时不填 exit_node，也不报错。"""
+    try:
+        v = open(TS_EXIT_NODE_FILE, encoding="utf-8").read().strip()
+    except OSError:
+        return ""
+    return v if v and not re.search(r"\s", v) else ""
+
 def _ts_local_exit_ip():
     """本机 Tailscale 出口节点 IP：本机已加入且出口节点开着才返回本机 100.x IP，
        否则返回 ""。只给 sing-box 的 exit_node 用——sing-box 的 exit_node 只认
@@ -5868,8 +5881,10 @@ def _sb_tailscale(cfg):
        （测速不拿它当出口）；⛩️阿里腾讯 / 🎯直连 / 🤡漏网之鱼是写死成员的特殊分组，不加。
        规则插在第一条带 outbound / rule_set 的规则之前：后面的 ip_is_private 和
        private-ip 规则集都会命中 100.64.0.0/10，插在它们后面就走直连了。
-       exit_node 只在本机已加入且出口节点开着时填本机 100.x IP（见 _ts_local_exit_ip）：
-       不填时点它上外网一样 Timeout，只走 tailnet 内流量不受影响。"""
+       exit_node 的优先级：(1) 9 号存的出口节点（见 _tailscale_exit_node，
+       聚合机没加进网络时靠它）；(2) 没有存值时，沿用本机已加入且出口节点开着
+       的本机 100.x IP（见 _ts_local_exit_ip）；(3) 都没有就不填：点它上外网
+       一样 Timeout，只走 tailnet 内流量不受影响。"""
     key = _tailscale_key()
     if not key:
         return
@@ -5878,7 +5893,7 @@ def _sb_tailscale(cfg):
         eps = cfg["endpoints"] = []
     if not any(isinstance(e, dict) and e.get("tag") == _TS_NAME for e in eps):
         ep = {"type": "tailscale", "tag": _TS_NAME, "auth_key": key}
-        exit_ip = _ts_local_exit_ip()
+        exit_ip = _tailscale_exit_node() or _ts_local_exit_ip()
         if exit_ip:
             ep["exit_node"] = exit_ip
         eps.append(ep)
