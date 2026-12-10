@@ -102,7 +102,7 @@ def bj_fmt(fmt, ts=None):
 
 # 版本号：改了代码就 +1，让「8 更新」能显示 vX → vY。
 # 仓库主人定的规矩：只动最后一位，1.5.0 一路加到 1.5.999，前两位不要自己动。
-SCRIPT_VERSION = "1.5.433"
+SCRIPT_VERSION = "1.5.434"
 _T_LOAD = time.monotonic()      # 开播计时用：脚本从这儿开始加载（见 do_heal_gate）
 
 # 本脚本在仓库里的地址，「更新」时用它把自己换成最新版
@@ -2038,7 +2038,7 @@ def issue_cert(domain, crt, key, cf_token):
         env["CF_Token"] = cf_token
     # 指定 letsencrypt 是为了绕开 acme.sh 默认 CA(ZeroSSL) 要求先注册邮箱
     r = subprocess.run(
-        f"{acme} --issue --dns dns_cf --keylength ec-256 -d '*.{domain}' --server letsencrypt",
+        f"{acme} --issue --dns dns_cf --keylength ec-384 -d '*.{domain}' --server letsencrypt",
         shell=True, text=True, capture_output=True, env=env, timeout=600)
     if r.returncode == 0:
         ok("证书签发成功")

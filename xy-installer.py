@@ -663,7 +663,7 @@ def ensure_acme():
             names = [G["domain"]] + ([f"*.{G['domain']}"] if wild else []) + ([f"*.{root}"] if root else [])
             print(f"  这台机该用泛域名证书（{why or '节点专用域名'}），改走 DNS-01 签 " + " + ".join(names))
             issue = (f"{acme} --issue --dns dns_cf " + " ".join(f"-d {shlex.quote(n)}" for n in names) +
-                     f" --keylength ec-256 --server letsencrypt")
+                     f" --keylength ec-384 --server letsencrypt")
         elif wild:
             # 只能降级了，但绝不静默：说清楚丢了什么、会坏什么、装完去哪儿补。
             print(f"{Y_}  ⚠ 这台机该用泛域名证书（{why}），{N_}")
@@ -676,13 +676,13 @@ def ensure_acme():
             wild = False
         dns01 = bool(wild or root)
         if not dns01 and G.get("nginx"):
-            issue = f"{acme} --issue -d {shlex.quote(G['domain'])} --webroot {WEBROOT} --keylength ec-256"
+            issue = f"{acme} --issue -d {shlex.quote(G['domain'])} --webroot {WEBROOT} --keylength ec-384"
         elif not dns01:
             if not port_free(80):
                 raise RuntimeError(
                     "80 端口被占用，acme.sh --standalone 无法验证。"
                     "先停掉占用 80 的服务(nginx/caddy 等)，或改用自签(回车跳过域名)。")
-            issue = f"{acme} --issue -d {shlex.quote(G['domain'])} --standalone --keylength ec-256"
+            issue = f"{acme} --issue -d {shlex.quote(G['domain'])} --standalone --keylength ec-384"
         if not dns01:
             fw_allow({(80, "tcp")})                  # HTTP-01 要从外面连 80：开着防火墙先放行（mack-a 同做法）
         # acme.sh 在证书仍有效时会以退出码 2 “跳过续期”，这不是错误；
@@ -12747,7 +12747,7 @@ def cert_install_apply(dom, wildcard, cf_token, names=None, node_dom=None):
     if dns01:
         ds = " ".join(f"-d {shlex.quote(n)}" for n in want)
         print(f"  要签的域名：{', '.join(want)}")
-        issue = f"{acme} --issue --dns dns_cf --keylength ec-256 {ds} --server letsencrypt"
+        issue = f"{acme} --issue --dns dns_cf --keylength ec-384 {ds} --server letsencrypt"
     else:
         hooks = ""
         owner = _port80_owner()
@@ -12761,7 +12761,7 @@ def cert_install_apply(dom, wildcard, cf_token, names=None, node_dom=None):
             hooks = " --pre-hook 'systemctl stop nginx' --post-hook 'systemctl start nginx'"
             print("  80 端口被 nginx 占着 → 验证时自动停一下 nginx（约 10 秒）")
         fw_allow({(80, "tcp")})                      # HTTP-01 要从外面连 80：开着防火墙先放行
-        issue = f"{acme} --issue -d {shlex.quote(dom)} --standalone --keylength ec-256{hooks}"
+        issue = f"{acme} --issue -d {shlex.quote(dom)} --standalone --keylength ec-384{hooks}"
     print("  正在签发…（走 acme.sh，可能要十几秒到一分钟）")
     r = subprocess.run(issue, shell=True, text=True, capture_output=True, env=env, timeout=600)
     out = ((r.stdout or "") + (r.stderr or "")).strip()
@@ -13895,11 +13895,11 @@ def cert_fix_run():
         print("  泛域名证书 → 走 Cloudflare DNS 验证重签（不用 80 端口），可能要一两分钟")
         names = [dom] + ([f"*.{dom}"] if _wildcard_wanted()[0] else []) + ([f"*.{root}"] if root else [])
         issue = (f"{acme} --issue --dns dns_cf " + " ".join(f"-d {shlex.quote(n)}" for n in names) +
-                 f" --keylength ec-256 --server letsencrypt --force")
+                 f" --keylength ec-384 --server letsencrypt --force")
     else:
         fw_allow({(80, "tcp")})                      # standalone 验证要从外面连 80：开着防火墙先放行
         print("  正在续期…（走 acme.sh，可能要十几秒）")
-        issue = f"{acme} --issue -d {shlex.quote(dom)} --standalone --keylength ec-256 --force{hooks}"
+        issue = f"{acme} --issue -d {shlex.quote(dom)} --standalone --keylength ec-384 --force{hooks}"
     r = subprocess.run(issue, shell=True, text=True, capture_output=True)
     if r.returncode:
         # 续期失败要把原文打出来——十次有九次是「80 端口被占」或「域名没解析到本机」，
