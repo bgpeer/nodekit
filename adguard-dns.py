@@ -372,7 +372,7 @@ def _cf_token_users(exclude=""):
 
 def _issue_attempt(acme, dom, env):
     r = subprocess.run(f"{env}{acme} --issue --dns dns_cf -d {dom} -d '*.{dom}' "
-                       f"--keylength ec-256 --server letsencrypt", shell=True, text=True, capture_output=True)
+                       f"--keylength ec-384 --server letsencrypt", shell=True, text=True, capture_output=True)
     out = ((r.stdout or "") + (r.stderr or "")).strip()
     return (not r.returncode or "Cert success" in out or "Domains not changed" in out), out
 
@@ -1302,11 +1302,11 @@ def _revert_wildcard(dom, cid="", ask=True, auto_token=False):
     root = _privdns_root()                        # 节点专用域名（菜单 4）还要 *.根域名：只能 DNS-01，令牌留着
     http01 = not _port_busy(80) and not root
     if http01:
-        issue = f"{acme} --issue -d {dom} --standalone --keylength ec-256 --server letsencrypt --force"
+        issue = f"{acme} --issue -d {dom} --standalone --keylength ec-384 --server letsencrypt --force"
         how = "HTTP-01（80 端口空闲，撤销后不再依赖 CF Token）"
     else:
         issue = (f"{acme} --issue -d {dom}" + (f" -d '*.{root}'" if root else "") +
-                 " --dns dns_cf --keylength ec-256 --server letsencrypt --force")
+                 " --dns dns_cf --keylength ec-384 --server letsencrypt --force")
         how = (f"DNS-01（节点专用域名还要 *.{root}，{Y}CF Token 仍需保留供续期{N}）" if root else
                f"DNS-01（80 被占用，{Y}CF Token 仍需保留供续期{N}）")
     print(f"\n  正在重签单域名证书，验证方式：{how} …")
@@ -1435,7 +1435,7 @@ def dot_clientid():
     root = _privdns_root()                                # 节点专用域名（菜单 4）要的 *.根域名，一起签上
     issue = (f"CF_Token={shlex.quote(token)} {acme} --issue --dns dns_cf "
              f"-d {dom} -d '*.{dom}'" + (f" -d '*.{root}'" if root else "") +
-             " --keylength ec-256 --server letsencrypt")
+             " --keylength ec-384 --server letsencrypt")
     r = subprocess.run(issue, shell=True, text=True, capture_output=True)
     out = ((r.stdout or "") + (r.stderr or "")).strip()
     if r.returncode and "Cert success" not in out and "Domains not changed" not in out:

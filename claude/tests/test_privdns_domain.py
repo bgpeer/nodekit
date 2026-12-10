@@ -196,7 +196,7 @@ RUNS.clear()
 with quiet():
     x.cert_install_apply(DOM3, True, "", ["*." + DOM3, DOM3, W3])     # 现有证书的顺序：*.dom 在前（10/29 真机）
 check(f"节点域名排第一个 -d（acme.sh 的主域名，install-cert -d 它才导得出新证书）（{RUNS[-1][:90] if RUNS else ''}）",
-      RUNS and re.search(r"--dns dns_cf --keylength ec-256 -d '?(?P<name>[^' ]+)'?", RUNS[-1]).group("name") == DOM3)
+      RUNS and re.search(r"--dns dns_cf --keylength ec-384 -d '?(?P<name>[^' ]+)'?", RUNS[-1]).group("name") == DOM3)
 _run0 = x.subprocess.run
 x.subprocess.run = lambda cmd, *a, **kw: (RUNS.append(cmd), types.SimpleNamespace(
     returncode=1, stdout="Adding TXT value: x for domain: _acme-challenge.q.zone.example\ninvalid domain", stderr=""))[1]
