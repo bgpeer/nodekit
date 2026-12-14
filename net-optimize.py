@@ -68,7 +68,7 @@ from datetime import datetime, timezone
 # 别指望它防指纹：TLS 握手特征、请求头顺序照样能认出是 Python。这一步只是不主动声明身份。
 HTTP_UA = "curl/8.5.0"
 
-VERSION = "4.5.27"
+VERSION = "4.5.28"
 
 SCRIPT_PATH = "/usr/local/sbin/net-optimize.py"
 REMOTE_URL = "https://raw.githubusercontent.com/bgpeer/nodekit/main/net-optimize.py"
@@ -2516,8 +2516,13 @@ NGINX_CONSUMER_GROUP = {
 }
 
 
-def cmd_nginx_upgrade():
-    """nginx 安装/升级（原 net-optimize-nginx-upgrade 脚本，输出进日志）。"""
+def cmd_nginx_upgrade(reboot_if_upgraded=False):
+    """nginx 安装/升级（原 net-optimize-nginx-upgrade 脚本，输出进日志）。
+
+       reboot_if_upgraded：只给每月 cron 的 --nginx-upgrade 入口开。真升级了
+       （版本变了且 nginx -t 过）就自动重启一次，让优化参数也顺带完全生效；
+       没升级的月份不白断连接（仓库主人 2026-12-14 确认）。手动跑优化 /
+       --nginx-ensure 走默认 False，不自作主张重启。"""
     os.makedirs(os.path.dirname(NGINX_LOG), exist_ok=True)
     logf = open(NGINX_LOG, "a")
 
@@ -2531,11 +2536,14 @@ def cmd_nginx_upgrade():
         if r.stderr.strip():
             L(r.stderr.rstrip())
 
+    def nginx_ver():
+        if not have_cmd("nginx"):
+            return ""
+        return run(["nginx", "-v"], timeout=5).stderr.strip().split("/")[-1]
+
     L(f"========== {datetime.now().strftime('%F %T')} ==========")
-    if have_cmd("nginx"):
-        L(f"[Before] {run(['nginx', '-v'], timeout=5).stderr.strip()}")
-    else:
-        L("[Before] Nginx 未安装")
+    before = nginx_ver()
+    L(f"[Before] nginx/{before}" if before else "[Before] Nginx 未安装")
 
     if not have_cmd("apt-get"):
         L("非 APT 系统，跳过")
@@ -2568,18 +2576,27 @@ def cmd_nginx_upgrade():
         run(["systemctl", "enable", "nginx"], timeout=15)
         run(["systemctl", "start", "nginx"], timeout=30)
 
+    t_ok = False
     if have_cmd("nginx"):
         if run(["nginx", "-t"], timeout=15).returncode == 0:
+            t_ok = True
             if run(["systemctl", "reload", "nginx"], timeout=30).returncode != 0:
                 run(["systemctl", "restart", "nginx"], timeout=30)
             L("✅ nginx -t 通过，已 reload/restart")
         else:
             L("⚠️ nginx -t 失败，为避免中断服务，不执行 reload")
             LR(run(["nginx", "-t"], timeout=15))
-        L(f"[After] {run(['nginx', '-v'], timeout=5).stderr.strip()}")
+        after = nginx_ver()
+        L(f"[After] nginx/{after}")
         L("----- apt-cache policy nginx -----")
         pol = run(["apt-cache", "policy", "nginx"], timeout=30).stdout.splitlines()
         L("\n".join(pol[:35]))
+        if reboot_if_upgraded and before and after and before != after and t_ok:
+            L(f"🔄 nginx 已升级 {before} → {after}，自动重启一次（优化参数顺带完全生效）")
+            L("")
+            logf.close()
+            run(["reboot"], timeout=10)
+            return
     L("")
     logf.close()
 
@@ -4626,7 +4643,7 @@ def main():
         cmd_daemon()
     elif getattr(args, "nginx_upgrade"):
         require_root()
-        cmd_nginx_upgrade()
+        cmd_nginx_upgrade(reboot_if_upgraded=True)   # 每月 cron 入口：真升级了才自动重启
     elif getattr(args, "nginx_ensure"):
         # 「有功能真的需要 nginx」的入口：配源 + 没装就装 + 挂月度升级。
         # 走这里而不是让调用方自己 apt install，是为了让所有人拿到【同一个源的
