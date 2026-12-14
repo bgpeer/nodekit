@@ -89,7 +89,7 @@ def print(*args, **kw):                   # noqa: A001 —— 故意盖住内置
 
 # 脚本自身版本号：合并进 main 后 CI 会自动把补丁位 +1 并发布 GitHub Release；
 # 想升大/中版本（如 2.0.0）就手动改这里再合并，CI 会直接用你写的这个号发布。
-SCRIPT_VERSION = "1.1.256"
+SCRIPT_VERSION = "1.1.254"
 
 # 版本：安装时优先问 GitHub（见 latest_gh_release / newest_gh_release）；下面是问不到时的兜底。
 # ⚠ sing-box 必须 ≥1.12（anytls inbound 是 1.12 才加的，1.11 会 FATAL: unknown inbound type: anytls）
@@ -294,6 +294,8 @@ SELFUPD_OFF  = BGP_DIR + "/selfupdate.off"       # 有这个文件 = 关
 SELFUPD_AT   = (2, 50)                           # 北京时间
 CERT_FIX_LOG   = "/var/log/bgpeer-certfix.log"   # 证书修复日志（转后台跑，SSH 断了也查得到）
 NODE_OP_LOG    = "/var/log/bgpeer-nodeop.log"    # 装/加/删协议日志（同上，转后台跑）
+NETOPT_RUN_LOG = "/var/log/bgpeer-net-optimize.log"  # 一键网络优化日志（同上，转后台跑）
+NETOPT_DONE_MARK = "本次网络优化结束"             # 后台那轮跑完在日志里留的标记，前台跟日志看到它收工
 NODE_OP_PLAN   = BGP_DIR + "/nodeop.json"        # 交互里选好的方案，交给后台那半程去执行
 CERT_META      = BGP_DIR + "/cert.json"          # 证书的事实来源（见 cert_meta）
 
@@ -9586,13 +9588,37 @@ def cnblock_load():
 
 
 # ============================================================================ 网络优化（本仓库 net-optimize.py）
-def _run_net_optimize(args="", env_extra=None):
+def _run_net_optimize(args="", env_extra=None, detach=False):
     """跑本仓库的 net-optimize.py；模式/阈值用环境变量传入，--check 走 args。
-       脚本自带 SHA256 校验的自动更新，本地缓存旧了它会自己换到最新版再执行。"""
+       脚本自带 SHA256 校验的自动更新，本地缓存旧了它会自己换到最新版再执行。
+
+       detach=True（菜单档位 1/2/3 的完整优化）：派到独立会话后台跑，前台跟日志。
+       优化期间改队列/offload、重启 nginx 都会掐断 SSH，前台子进程收到 SIGHUP
+       就死在半路（仓库主人 2026-12-14 问起并确认改后台）；后台那个不受影响，
+       断了照样跑完。net-optimize 结尾问重启那步在非终端下自动跳过（它自己
+       认 isatty），不会替用户重启，完全生效仍需手动重启一次。"""
     if not ensure_remote_script(NETOPT_URL, NETOPT_LOCAL):
         print("拉取 net-optimize.py 失败，且本地无缓存。请检查网络。"); return
-    _run_child(f"python3 {NETOPT_LOCAL} {args}".strip(),
-               env=dict(os.environ, **(env_extra or {})))
+    env = dict(os.environ, **(env_extra or {}))
+    if not detach:
+        _run_child(f"python3 {NETOPT_LOCAL} {args}".strip(), env=env)
+        return
+    start = _log_size(NETOPT_RUN_LOG)
+    try:
+        subprocess.Popen(                                # -u：不缓冲，日志逐行落盘才跟得上
+            f"python3 -u {NETOPT_LOCAL} {args} >> {NETOPT_RUN_LOG} 2>&1; "
+            f"echo '{NETOPT_DONE_MARK} exit='$? >> {NETOPT_RUN_LOG}",
+            shell=True, start_new_session=True, env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as e:
+        print("\n  转后台失败，改在前台直接跑:", e)     # 兜底：宁可断线，也不能不优化
+        _run_child(f"python3 {NETOPT_LOCAL} {args}".strip(), env=env)
+        return
+    print(f"\n  已转入后台执行（断开 SSH 也会在服务端跑完）。日志: {NETOPT_RUN_LOG}")
+    print("  下面实时跟随进度，看够了可以直接 Ctrl-C 或断开，不影响后台；")
+    print("  跑完不会自动重启，完全生效需手动重启一次。\n")
+    _follow_log(NETOPT_RUN_LOG, start, NETOPT_DONE_MARK, minutes=15)
 
 def _ago(ts):
     """把时间戳说成人话：刚刚 / 3 小时前 / 2 天前。"""
@@ -9965,7 +9991,7 @@ def net_optimize_menu():
         c = _ask("选择: ").strip()
         if c == "1":
             if _netopt_confirm():
-                _run_net_optimize()
+                _run_net_optimize(detach=True)
         elif c == "2":
             t = _ask("  激活阈值 MB/s（回车=20；输入 0 = 纯暴力发包，无智能算法）: ").strip() or "20"
             try:    mb = float(t)
@@ -9973,13 +9999,12 @@ def net_optimize_menu():
             if mb < 0:
                 print("  无效数字，请输入 ≥0 的数字（如 20，或 0 = 纯暴力发包）。"); continue
             if not _netopt_confirm(): continue
-            if mb == 0:
-                _run_net_optimize(env_extra={"ADAPTIVE_QOS_MODE": "fixed_burst"})
-            else:
-                _run_net_optimize(env_extra={"ADAPTIVE_QOS_THRESHOLD": str(int(mb * 1024 * 1024))})
+            env = ({"ADAPTIVE_QOS_MODE": "fixed_burst"} if mb == 0
+                   else {"ADAPTIVE_QOS_THRESHOLD": str(int(mb * 1024 * 1024))})
+            _run_net_optimize(env_extra=env, detach=True)
         elif c == "3":
             if _netopt_confirm():
-                _run_net_optimize(env_extra={"ADAPTIVE_QOS_MODE": "fixed_cake"})
+                _run_net_optimize(env_extra={"ADAPTIVE_QOS_MODE": "fixed_cake"}, detach=True)
         elif c == "4":
             _netopt_xanmod()
         elif c == "5":
