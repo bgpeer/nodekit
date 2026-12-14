@@ -1448,6 +1448,10 @@ def _nginx_ws_locations():
                  # 后面挂着代理），后来改成 444 直接断连接——也跟别的路径不一样，10/23 改成 404
                  f"    if ($http_upgrade !~* \"^websocket$\") {{ return 404; }}\n"
                  f"    proxy_pass http://127.0.0.1:{w['port']};\n"
+                 # 长连接空闲超时跟 grpc/xhttp 块对齐 1h：默认 proxy_read_timeout 60 秒，
+                 # 空闲的 WS 连接会被掐断重连（2026-12-14 仓库主人确认补上）
+                 f"    proxy_read_timeout 1h;\n"
+                 f"    proxy_send_timeout 1h;\n"
                  f"    proxy_http_version 1.1;\n"
                  f"    proxy_set_header Upgrade $http_upgrade;\n"
                  f"    proxy_set_header Connection \"upgrade\";\n"
