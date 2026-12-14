@@ -68,7 +68,7 @@ from datetime import datetime, timezone
 # 别指望它防指纹：TLS 握手特征、请求头顺序照样能认出是 Python。这一步只是不主动声明身份。
 HTTP_UA = "curl/8.5.0"
 
-VERSION = "4.5.28"
+VERSION = "4.5.29"
 
 SCRIPT_PATH = "/usr/local/sbin/net-optimize.py"
 REMOTE_URL = "https://raw.githubusercontent.com/bgpeer/nodekit/main/net-optimize.py"
@@ -3403,7 +3403,16 @@ def main_optimize(argv):
 def ask_reboot():
     """跑完问要不要立即重启（默认否）。跑的那几分钟里误碰进去的键先丢掉、混进回答的按键码去掉（见 _clean_answer）：
        10/26 DMIT 那台跑的时候碰了 Home 键（屏上那个 ^[[H），最后打 y 回车，读到的是「ESC[Hy」，没重启；
-       反过来跑的时候早按了 y 回车，问的时候只敲回车，老代码直接重启了——重启会断开所有连接，必须是问了以后答的 y。"""
+       反过来跑的时候早按了 y 回车，问的时候只敲回车，老代码直接重启了——重启会断开所有连接，必须是问了以后答的 y。
+
+       例外：NETOPT_AUTO_REBOOT=1（xy-installer 菜单档位转后台跑时传）——用户在菜单
+       确认那步已经答过 y、且提示里写明跑完自动重启整机，不再二次确认；后台没有终端
+       也问不了，断线了照样重启（仓库主人 2026-12-14 确认）。"""
+    if os.environ.get("NETOPT_AUTO_REBOOT") == "1":
+        echo("🌀 优化完成，按菜单确认时说好的自动重启整机（3 秒后）...")
+        time.sleep(3)
+        run(["reboot"], timeout=10)
+        return
     if not sys.stdin.isatty():
         echo("📌 非交互模式，请手动重启以应用优化")
         return
