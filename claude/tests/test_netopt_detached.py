@@ -34,6 +34,7 @@ cmd, kw = popen_calls[0] if popen_calls else ("", {})
 check("独立会话（SSH 断了 SIGHUP 打不到）", kw.get("start_new_session") is True)
 check("stdin 掐掉（后台不等人输入）", kw.get("stdin") == subprocess.DEVNULL)
 check("档位环境变量照传", (kw.get("env") or {}).get("ADAPTIVE_QOS_MODE") == "fixed_cake")
+check("带自动重启标记（菜单已确认，不二次问）", (kw.get("env") or {}).get("NETOPT_AUTO_REBOOT") == "1")
 check("命令跑的是 net-optimize 本地缓存", xy.NETOPT_LOCAL in cmd)
 check("输出进日志且带结束标记",
       xy.NETOPT_RUN_LOG in cmd and xy.NETOPT_DONE_MARK in cmd)

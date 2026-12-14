@@ -89,7 +89,7 @@ def print(*args, **kw):                   # noqa: A001 —— 故意盖住内置
 
 # 脚本自身版本号：合并进 main 后 CI 会自动把补丁位 +1 并发布 GitHub Release；
 # 想升大/中版本（如 2.0.0）就手动改这里再合并，CI 会直接用你写的这个号发布。
-SCRIPT_VERSION = "1.1.258"
+SCRIPT_VERSION = "1.1.254"
 
 # 版本：安装时优先问 GitHub（见 latest_gh_release / newest_gh_release）；下面是问不到时的兜底。
 # ⚠ sing-box 必须 ≥1.12（anytls inbound 是 1.12 才加的，1.11 会 FATAL: unknown inbound type: anytls）
@@ -9595,14 +9595,17 @@ def _run_net_optimize(args="", env_extra=None, detach=False):
        detach=True（菜单档位 1/2/3 的完整优化）：派到独立会话后台跑，前台跟日志。
        优化期间改队列/offload、重启 nginx 都会掐断 SSH，前台子进程收到 SIGHUP
        就死在半路（仓库主人 2026-12-14 问起并确认改后台）；后台那个不受影响，
-       断了照样跑完。net-optimize 结尾问重启那步在非终端下自动跳过（它自己
-       认 isatty），不会替用户重启，完全生效仍需手动重启一次。"""
+       断了照样跑完。菜单确认那步已写明跑完自动重启整机，这里用
+       NETOPT_AUTO_REBOOT=1 告诉 net-optimize 跑完直接重启，不再二次确认。"""
     if not ensure_remote_script(NETOPT_URL, NETOPT_LOCAL):
         print("拉取 net-optimize.py 失败，且本地无缓存。请检查网络。"); return
     env = dict(os.environ, **(env_extra or {}))
     if not detach:
         _run_child(f"python3 {NETOPT_LOCAL} {args}".strip(), env=env)
         return
+    # 菜单确认那步已经答过 y 且提示写明跑完自动重启整机，后台没法二次确认，
+    # 用环境变量告诉 net-optimize 跑完直接重启（断线了也照样执行）
+    env["NETOPT_AUTO_REBOOT"] = "1"
     start = _log_size(NETOPT_RUN_LOG)
     try:
         subprocess.Popen(                                # -u：不缓冲，日志逐行落盘才跟得上
@@ -9617,7 +9620,7 @@ def _run_net_optimize(args="", env_extra=None, detach=False):
         return
     print(f"\n  已转入后台执行（断开 SSH 也会在服务端跑完）。日志: {NETOPT_RUN_LOG}")
     print("  下面实时跟随进度，看够了可以直接 Ctrl-C 或断开，不影响后台；")
-    print("  跑完不会自动重启，完全生效需手动重启一次。\n")
+    print("  跑完会自动重启整机一次，SSH 断了等一分钟重连即可。\n")
     _follow_log(NETOPT_RUN_LOG, start, NETOPT_DONE_MARK, minutes=15)
 
 def _ago(ts):
@@ -9945,8 +9948,10 @@ def netprofile_sync():
         return False
 
 def _netopt_confirm():
-    """跑优化档位(1/2/3)前确认：会重应用内核参数、期间可能短暂重启服务，默认否，要明确 y 才跑。"""
-    print("  " + _hl("1;33", "提示：会重新应用内核参数/队列/防火墙标记，期间可能短暂重启 nginx/sing-box，完全生效需重启一次。"))
+    """跑优化档位(1/2/3)前确认：会重应用内核参数、期间可能短暂重启服务，默认否，要明确 y 才跑。
+       这一次 y 同时确认跑完自动重启整机（后台跑没法二次确认，仓库主人 2026-12-14 定），
+       所以提示里必须把自动重启写明。"""
+    print("  " + _hl("1;33", "提示：会重新应用内核参数/队列/防火墙标记，期间可能短暂重启 nginx/sing-box，跑完自动重启整机一次。"))
     return _ask("  确认执行？y 确认 / n 返回: ").strip().lower() in ("y", "yes")
 
 def net_optimize_menu():

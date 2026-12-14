@@ -11,7 +11,7 @@ def check(l, ok):
     global bad; bad += not ok; print(("  ✔ " if ok else "  ✖ ") + l)
 spec = importlib.util.spec_from_file_location("netopt", os.path.join(ROOT, "net-optimize.py"))
 n = importlib.util.module_from_spec(spec); spec.loader.exec_module(n)
-check(f"版本号 ≥ 4.5.28（{n.VERSION}）", tuple(map(int, n.VERSION.split("."))) >= (4, 5, 28))
+check(f"版本号 ≥ 4.5.29（{n.VERSION}）", tuple(map(int, n.VERSION.split("."))) >= (4, 5, 29))
 
 R = type("R", (), {})
 def res(rc=0, stdout="", stderr=""):
@@ -57,6 +57,18 @@ check("手动入口真升级了也不自作主张重启", ["reboot"] not in call
 calls = scenario("1.31.8", "1.31.9", nginx_t_rc=1)
 n.cmd_nginx_upgrade(reboot_if_upgraded=True)
 check("nginx -t 没过：不重启", ["reboot"] not in calls)
+
+# ask_reboot：菜单转后台时带 NETOPT_AUTO_REBOOT=1，跑完直接重启不二次确认
+reboots = []
+n.run = lambda cmd, timeout=15, env_extra=None, text_input=None: reboots.append(cmd) or res(0)
+n.time.sleep = lambda s: None
+os.environ["NETOPT_AUTO_REBOOT"] = "1"
+n.ask_reboot()
+check("NETOPT_AUTO_REBOOT=1：不问直接重启", reboots == [["reboot"]])
+del os.environ["NETOPT_AUTO_REBOOT"]
+reboots.clear()
+n.ask_reboot()   # 测试环境 stdin 非终端：应跳过、不重启
+check("没标记 + 非终端：不重启", reboots == [])
 
 print("ALL PASS" if bad == 0 else f"FAILURES: {bad}")
 sys.exit(1 if bad else 0)
