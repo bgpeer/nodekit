@@ -19,7 +19,7 @@ m._netopt_xanmod = lambda: None
 for fn in ("ui_title", "ui_kv", "ui_line", "ui_items"):
     setattr(m, fn, lambda *a, **k: None)
 runs = []
-m._run_net_optimize = lambda args="", env_extra=None: runs.append((args, env_extra))
+m._run_net_optimize = lambda args="", env_extra=None, detach=False: runs.append((args, env_extra, detach))
 
 def drive(inputs):
     """喂一串输入跑一次 net_optimize_menu（末尾自动补 '0' 退出），返回这轮的 _run_net_optimize 调用。"""
@@ -35,23 +35,23 @@ check("档位1 → n：不执行", drive(["1", "n"]) == [])
 check("档位1 → 回车：不执行", drive(["1", ""]) == [])
 # 2. 选 1 再按 y：跑一次（整套默认档）
 r = drive(["1", "y"])
-check("档位1 → y：执行一次（无 env）", r == [("", None)])
+check("档位1 → y：执行一次（无 env）", r == [("", None, True)])
 # 3. 选 3 再 n / y
 check("档位3 → n：不执行", drive(["3", "n"]) == [])
-check("档位3 → y：执行 fixed_cake", drive(["3", "y"]) == [("", {"ADAPTIVE_QOS_MODE": "fixed_cake"})])
+check("档位3 → y：执行 fixed_cake", drive(["3", "y"]) == [("", {"ADAPTIVE_QOS_MODE": "fixed_cake"}, True)])
 # 4. 选 2：先问阈值，再确认
 check("档位2 阈值20 → n：不执行", drive(["2", "20", "n"]) == [])
 r = drive(["2", "20", "y"])
 check("档位2 阈值20 → y：执行（带阈值 env）",
       len(r) == 1 and "ADAPTIVE_QOS_THRESHOLD" in (r[0][1] or {}))
 r = drive(["2", "0", "y"])
-check("档位2 输0 → y：执行 fixed_burst", r == [("", {"ADAPTIVE_QOS_MODE": "fixed_burst"})])
+check("档位2 输0 → y：执行 fixed_burst", r == [("", {"ADAPTIVE_QOS_MODE": "fixed_burst"}, True)])
 check("档位2 无效数字：当场拒、不问确认不执行", drive(["2", "abc"]) == [])
 # 5. 只读的「5 状况」不拦，直接 --check
-check("档位5 状况：不问确认，直接 --check", drive(["5"]) == [("--check", None)])
+check("档位5 状况：不问确认，直接 --check", drive(["5"]) == [("--check", None, False)])
 # 6. 卸载「6」原有确认仍在（n 不执行）
 check("卸载6 → n：不执行 --reset", drive(["6", "n"]) == [])
-check("卸载6 → y：执行 --reset", drive(["6", "y"]) == [("--reset", None)])
+check("卸载6 → y：执行 --reset", drive(["6", "y"]) == [("--reset", None, False)])
 
 # 源码层：确认在 _run_net_optimize 之前
 src = open(os.path.join(ROOT, "xy-installer.py"), encoding="utf-8").read()
