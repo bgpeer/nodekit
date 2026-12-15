@@ -288,6 +288,7 @@ def install():
         _first_setup()      # 没走成：照旧网页向导，统一用默认 3000（先保证进得去），装好后菜单 7 改端口
     if _installed():
         _ensure_autoupd_cron()                   # 默认开每天 01:00 自动更新（没关就补写 cron）
+        _ensure_ipv6_listen()                    # 机器有 IPv6 就双栈监听（没有不动）
 
 def _setup_own_domain():
     """装之前给自建 DNS 一个它自己的域名、签一张它自己的证书（域名 + *.域名，DoT 带 ClientID 要泛域名），
@@ -1641,6 +1642,52 @@ def _agh_yaml():
     return AGH_DIR + "/AdGuardHome.yaml"
 
 _ADDR_RE = re.compile(r'(?m)^(\s*address:\s+\S+:)(\d+)(\s*)$')   # AdGuardHome.yaml 里 http.address 行
+
+def _has_ipv6():
+    """本机能不能绑 IPv6（::）。纯 IPv4 机器绑不上，就别往 AGH 配置里写 ::，免得它起不来。"""
+    try:
+        s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+        s.bind(("::", 0)); s.close()
+        return True
+    except OSError:
+        return False
+
+def _ensure_ipv6_listen():
+    """私有 DNS 加 IPv6 监听（仓库主人 2026-12-15 确认）：安装时绑的是 0.0.0.0，
+       只听 IPv4——域名加了 AAAA、手机走 IPv6 也连不上。机器有 IPv6 时把
+       dns.bind_hosts 补上 ::（53/853 双栈）、http.address 改 [::]（后台/DoH 双栈）；
+       没 IPv6 不动；用户自己改过的绑定（不是默认 0.0.0.0）不碰；改完重启校验，
+       起不来回滚，绝不把后台锁死。进菜单和装完各调一次，改过之后就是空转。"""
+    if not _installed() or not _has_ipv6():
+        return
+    yaml_path = _agh_yaml()
+    try: txt = open(yaml_path).read()
+    except OSError:
+        return
+    new = txt
+    m = re.search(r'(?m)^([ ]*)bind_hosts:[ ]*\n((?:[ ]+- .*\n)+)', new)
+    if m:
+        items = [ln.split("-", 1)[1].strip().strip("\"'") for ln in m.group(2).splitlines()]
+        if items == ["0.0.0.0"]:
+            indent = re.match(r'[ ]*', m.group(2)).group(0)
+            new = new[:m.end()] + f"{indent}- ::\n" + new[m.end():]
+    new = re.sub(r'(?m)^(\s*address:\s+)0\.0\.0\.0:(\d+)\s*$', r'\1[::]:\2', new, count=1)
+    if new == txt:
+        return
+    open(yaml_path, "w").write(new)
+    sh("systemctl restart AdGuardHome")
+    port = _current_web_port()
+    ok = False
+    for _ in range(8):
+        time.sleep(1)
+        if _running() and (not port or "AdGuardHome" in _port_busy(port)):
+            ok = True; break
+    if ok:
+        print("  ✓ 私有 DNS 已加上 IPv6 监听（53/853/后台双栈；域名记得加 AAAA 记录，云防火墙放行 IPv6）")
+    else:
+        open(yaml_path, "w").write(txt)
+        sh("systemctl restart AdGuardHome")
+        print("  ⚠ 加 IPv6 监听后 AGH 没正常起来，已回滚回只听 IPv4")
 
 def _current_web_port():
     """从 AdGuardHome.yaml 读当前后台端口；读不到返回 None。"""
@@ -3360,6 +3407,7 @@ def change_admin_account():
 
 def menu():
     _ensure_autoupd_cron()                       # 老装机下次进菜单，自动补上每天 01:00 的更新任务
+    _ensure_ipv6_listen()                        # 老装机下次进菜单，机器有 IPv6 就补上双栈监听
     while True:
         # 仓库主人 10/31 重排：常用的在前、卸载放最后；「腾出 53 端口」「手机实测」并进「自检」（查到 53 被占才问腾不腾，
         # 查完再问要不要手机实测，都默认否），两项功能都还在。
