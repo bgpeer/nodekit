@@ -1653,26 +1653,21 @@ def _has_ipv6():
         return False
 
 def _ensure_ipv6_listen():
-    """私有 DNS 加 IPv6 监听（仓库主人 2026-12-15 确认）：安装时绑的是 0.0.0.0，
-       只听 IPv4——域名加了 AAAA、手机走 IPv6 也连不上。机器有 IPv6 时把
-       dns.bind_hosts 补上 ::（53/853 双栈）、http.address 改 [::]（后台/DoH 双栈）；
-       没 IPv6 不动；用户自己改过的绑定（不是默认 0.0.0.0）不碰；改完重启校验，
-       起不来回滚，绝不把后台锁死。进菜单和装完各调一次，改过之后就是空转。"""
+    """私有 DNS 的 IPv6 监听（仓库主人 2026-12-15 确认）：
+       【dns.bind_hosts 不要动】AGH 官方文档写明 bind_hosts 只放一个 0.0.0.0
+       就是全部网卡双栈（53/853 本来就听 IPv6）；再补一个 :: 会重复绑定，
+       AGH 起不来（12/15 实机两次回滚就是这么来的）。
+       真正只听 IPv4 的是 http.address（网页后台 + DoH 那个 HTTPS 服务）：
+       机器有 IPv6 时改成 '[::]:端口' 双栈。没 IPv6 不动；用户自己改过的
+       绑定不碰；改完重启校验，起不来回滚。进菜单和装完各调一次。"""
     if not _installed() or not _has_ipv6():
         return
     yaml_path = _agh_yaml()
     try: txt = open(yaml_path).read()
     except OSError:
         return
-    new = txt
-    m = re.search(r'(?m)^([ ]*)bind_hosts:[ ]*\n((?:[ ]+- .*\n)+)', new)
-    if m:
-        items = [ln.split("-", 1)[1].strip().strip("\"'") for ln in m.group(2).splitlines()]
-        if items == ["0.0.0.0"]:
-            indent = re.match(r'[ ]*', m.group(2)).group(0)
-            new = new[:m.end()] + f"{indent}- '::'\n" + new[m.end():]
-    # [::]:端口 必须带引号：不带引号 YAML 把 [::] 当流式列表，AGH 直接起不来（12/15 实机回滚）
-    new = re.sub(r'(?m)^(\s*address:\s+)0\.0\.0\.0:(\d+)\s*$', r"\1'[::]:\2'", new, count=1)
+    # [::]:端口 必须带引号：不带引号 YAML 把 [::] 当流式列表，AGH 直接起不来
+    new = re.sub(r'(?m)^(\s*address:\s+)0\.0\.0\.0:(\d+)\s*$', r"\1'[::]:\2'", txt, count=1)
     if new == txt:
         return
     open(yaml_path, "w").write(new)
@@ -1684,11 +1679,11 @@ def _ensure_ipv6_listen():
         if _running() and (not port or "AdGuardHome" in _port_busy(port)):
             ok = True; break
     if ok:
-        print("  ✓ 私有 DNS 已加上 IPv6 监听（53/853/后台双栈；域名记得加 AAAA 记录，云防火墙放行 IPv6）")
+        print("  ✓ 私有 DNS 后台/DoH 已加上 IPv6 监听（53/853 本来就双栈；域名记得加 AAAA 记录，云防火墙放行 IPv6）")
     else:
         open(yaml_path, "w").write(txt)
         sh("systemctl restart AdGuardHome")
-        print("  ⚠ 加 IPv6 监听后 AGH 没正常起来，已回滚回只听 IPv4")
+        print("  ⚠ 加 IPv6 监听后 AGH 没正常起来，已回滚")
 
 def _current_web_port():
     """从 AdGuardHome.yaml 读当前后台端口；读不到返回 None。"""
