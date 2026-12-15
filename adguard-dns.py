@@ -1641,7 +1641,7 @@ def free_port53():
 def _agh_yaml():
     return AGH_DIR + "/AdGuardHome.yaml"
 
-_ADDR_RE = re.compile(r'(?m)^(\s*address:\s+\S+:)(\d+)(\s*)$')   # AdGuardHome.yaml 里 http.address 行
+_ADDR_RE = re.compile(r"(?m)^(\s*address:\s+\S+:)(\d+)(['\"]?\s*)$")   # http.address 行（[::] 双栈写法带引号）
 
 def _has_ipv6():
     """本机能不能绑 IPv6（::）。纯 IPv4 机器绑不上，就别往 AGH 配置里写 ::，免得它起不来。"""
@@ -1670,8 +1670,9 @@ def _ensure_ipv6_listen():
         items = [ln.split("-", 1)[1].strip().strip("\"'") for ln in m.group(2).splitlines()]
         if items == ["0.0.0.0"]:
             indent = re.match(r'[ ]*', m.group(2)).group(0)
-            new = new[:m.end()] + f"{indent}- ::\n" + new[m.end():]
-    new = re.sub(r'(?m)^(\s*address:\s+)0\.0\.0\.0:(\d+)\s*$', r'\1[::]:\2', new, count=1)
+            new = new[:m.end()] + f"{indent}- '::'\n" + new[m.end():]
+    # [::]:端口 必须带引号：不带引号 YAML 把 [::] 当流式列表，AGH 直接起不来（12/15 实机回滚）
+    new = re.sub(r'(?m)^(\s*address:\s+)0\.0\.0\.0:(\d+)\s*$', r"\1'[::]:\2'", new, count=1)
     if new == txt:
         return
     open(yaml_path, "w").write(new)
@@ -2685,7 +2686,7 @@ def selfcheck():
     # 「允许的客户端」只管 DNS 请求，管不到网页后台。而后台常常挂在【两个】公网入口上，
     # 其中 HTTPS 那个和 DoH 同端口、根路径就是登录页——很容易被忽略，扫到就是撞密码。
     print("\n  【6/7 后台暴露面】")
-    addr = re.search(r'(?m)^\s*address:\s+(\S+):(\d+)\s*$', txt)
+    addr = re.search(r"(?m)^\s*address:\s+['\"]?(.+):(\d+)['\"]?\s*$", txt)
     bind = addr.group(1) if addr else ""
     entries = []
     if web:
@@ -3183,7 +3184,7 @@ def _ios_fetch(dom, port, path):
        AdGuard 的 HTTPS 后台跟 http.address 绑同一个地址，0.0.0.0 / 空 就连 127.0.0.1。"""
     import plistlib
     try:
-        m = re.search(r'(?m)^\s*address:\s+(\S+):(\d+)\s*$', open(_agh_yaml()).read())
+        m = re.search(r"(?m)^\s*address:\s+['\"]?(.+):(\d+)['\"]?\s*$", open(_agh_yaml()).read())
     except OSError:
         m = None
     host = m.group(1).strip("[]") if m else ""

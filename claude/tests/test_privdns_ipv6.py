@@ -36,15 +36,16 @@ def run_case(txt, has_v6=True):
     return open(y).read()
 
 out = run_case(YAML)
-check("bind_hosts 补上 ::", "- ::" in out and "- 0.0.0.0" in out)
-check("http.address 改双栈 [::]", "address: [::]:3000" in out)
+check("bind_hosts 补上 ::", "- '::'" in out and "- 0.0.0.0" in out)
+check("http.address 改双栈 [::]（带引号，不然 YAML 解析坏）", "address: '[::]:3000'" in out)
+check("带引号的 address 仍能读出后台端口", a._current_web_port() == 3000)
 check("改完重启一次", restarts == ["systemctl restart AdGuardHome"])
 
 out = run_case(YAML, has_v6=False)
 check("没 IPv6：原样不动", out == YAML and restarts == [])
 
-out = run_case(out.replace("0.0.0.0:3000", "[::]:3000").replace("- 0.0.0.0", "- 0.0.0.0\n    - ::"))
-check("已经双栈：不重复改、不重启", restarts == [] and out.count("- ::") == 1)
+out = run_case(out.replace("0.0.0.0:3000", "'[::]:3000'").replace("- 0.0.0.0", "- 0.0.0.0\n    - '::'"))
+check("已经双栈：不重复改、不重启", restarts == [] and out.count("- '::'") == 1)
 
 custom = YAML.replace("- 0.0.0.0", "- 127.0.0.1").replace("0.0.0.0:3000", "127.0.0.1:3000")
 out = run_case(custom)
