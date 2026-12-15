@@ -12,6 +12,7 @@ spec = importlib.util.spec_from_file_location("xy", os.path.join(ROOT, "xy-insta
 x = importlib.util.module_from_spec(spec); spec.loader.exec_module(x)
 
 tmp = tempfile.mkdtemp()
+x.BGP_DIR = tmp          # CI 上 /etc 不可写，traffic_setup 的 makedirs(BGP_DIR) 会炸
 x.TRAFFIC_FILE = os.path.join(tmp, "traffic.json")
 x._main_iface = lambda: "eth0"
 
