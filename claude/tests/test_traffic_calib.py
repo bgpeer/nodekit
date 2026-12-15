@@ -43,5 +43,18 @@ def fake_sh(cmd, check=True):
 x.sh = fake_sh
 check("_ensure_vnstat 能装好并读到数据", x._ensure_vnstat() is True)
 
+# 设了套餐但没校准、vnstat 没数据：流量行不能整行消失，退回内核计数
+import builtins
+real_open = builtins.open
+json.dump({"reset_day": 22, "quota_gb": 500.0, "mode": "sum"}, real_open(x.TRAFFIC_FILE, "w"))
+x.have = lambda c: False
+x._vnstat_stats = lambda iface: None
+x._vnstat_bg_install = lambda: None
+class FakeF:
+    def read(self): return "1073741824"
+x.__dict__["open"] = lambda path, *a, **k: FakeF() if "/sys/class/net/" in str(path) else real_open(path, *a, **k)
+line = x.traffic_line()
+check("没校准没 vnstat 时仍有流量行（内核计数兜底）", "流量(开机以来)" in line)
+
 print("ALL PASS" if bad == 0 else f"FAILURES: {bad}")
 sys.exit(1 if bad else 0)
