@@ -89,7 +89,7 @@ def print(*args, **kw):                   # noqa: A001 —— 故意盖住内置
 
 # 脚本自身版本号：合并进 main 后 CI 会自动把补丁位 +1 并发布 GitHub Release；
 # 想升大/中版本（如 2.0.0）就手动改这里再合并，CI 会直接用你写的这个号发布。
-SCRIPT_VERSION = "1.1.262"
+SCRIPT_VERSION = "1.1.254"
 
 # 版本：安装时优先问 GitHub（见 latest_gh_release / newest_gh_release）；下面是问不到时的兜底。
 # ⚠ sing-box 必须 ≥1.12（anytls inbound 是 1.12 才加的，1.11 会 FATAL: unknown inbound type: anytls）
@@ -10702,6 +10702,33 @@ def _vnstat_bg_install():
     except Exception:
         pass
 
+def _ensure_vnstat():
+    """确保 vnstat 能读到数据：没装就装、服务没起就起、网卡没进数据库就加。
+       后台静默安装只试一次（.vnstat_tried），那次失败了就永远没数据、校准必失败、
+       面板退回内核计数重启清零（12/15 实机）——校准这种用户主动操作时当场自愈。"""
+    iface = _main_iface()
+    def _readable():
+        if not have("vnstat"):
+            return False
+        try:
+            sel = f"-i {iface} " if iface else ""
+            j = json.loads(sh(f"vnstat {sel}--json d 1", check=False))
+            return bool(j["interfaces"][0]["traffic"]["day"])
+        except Exception:
+            return False
+    if _readable():
+        return True
+    if not have("vnstat") and have("apt-get"):
+        sh("DEBIAN_FRONTEND=noninteractive apt-get install -y vnstat >/dev/null 2>&1", check=False)
+    sh("systemctl enable --now vnstat >/dev/null 2>&1", check=False)
+    if iface:
+        sh(f"vnstat --add -i {iface} >/dev/null 2>&1", check=False)
+    for _ in range(5):
+        if _readable():
+            return True
+        time.sleep(1)
+    return _readable()
+
 TRAFFIC_FILE = BGP_DIR + "/traffic.json"   # 流量套餐设置：重置日/配额/计费方式/校准
 
 def _traffic_cfg():
@@ -10760,15 +10787,16 @@ def traffic_setup():
     # 差值只在本周期内生效，下个重置日起 vnstat 数据完整、自动归零。
     c = _ask("  校准：机房面板当前显示的已用量 GB（回车不校准）: ").strip()
     if c:
+        import datetime
+        start = _cycle_start(reset_day, datetime.date.today())
+        _ensure_vnstat()
         try:
-            import datetime
-            start = _cycle_start(reset_day, datetime.date.today())
             now_used = _vnstat_cycle_usage(_main_iface(), start, mode)
-            cfg["calib_bytes"] = int(float(c) * 1024 ** 3) - now_used
-            cfg["calib_cycle"] = start.isoformat()
-            print("  ✓ 已校准到机房读数（下个重置日起自动改用本机完整统计）。")
         except Exception:
-            print("  ✗ 校准失败（vnstat 可能还没就绪），套餐设置已保存，可稍后再校准。")
+            now_used = 0      # vnstat 还没数据：机房读数先整份存下，vnstat 从现在起记的量往上加
+        cfg["calib_bytes"] = int(float(c) * 1024 ** 3) - now_used
+        cfg["calib_cycle"] = start.isoformat()
+        print("  ✓ 已校准到机房读数（下个重置日起自动改用本机完整统计）。")
     os.makedirs(BGP_DIR, exist_ok=True)
     json.dump(cfg, open(TRAFFIC_FILE, "w"))
     print("  ✓ 已保存。面板顶部将按「周期已用/配额 + 重置日」显示。")
@@ -10781,12 +10809,17 @@ def traffic_line():
         if not iface:
             return ""
         cfg = _traffic_cfg()
-        if have("vnstat") and cfg.get("reset_day"):
+        if cfg.get("reset_day"):
             import datetime
             start = _cycle_start(int(cfg["reset_day"]), datetime.date.today())
-            used = _vnstat_cycle_usage(iface, start, cfg.get("mode", "sum"))
+            try:
+                used = _vnstat_cycle_usage(iface, start, cfg.get("mode", "sum")) if have("vnstat") else 0
+            except Exception:
+                used = 0
             if cfg.get("calib_cycle") == start.isoformat():   # 校准只在本周期生效
                 used = max(used + int(cfg.get("calib_bytes", 0)), 0)
+            elif not have("vnstat"):
+                raise RuntimeError("no vnstat, no calib")     # 退回内核计数兜底
             tag = {"sum": "双向", "max": "单向取大",
                    "out": "只计出站", "in": "只计入站"}.get(cfg.get("mode", "sum"), "双向")
             quota = cfg.get("quota_gb")
