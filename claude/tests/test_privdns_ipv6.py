@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""私有 DNS 加 IPv6 监听（2026-12-15 仓库主人确认）：机器有 IPv6 时，
-AdGuardHome.yaml 的 dns.bind_hosts 补上 ::、http.address 改 [::] 双栈；
-没 IPv6 的机器不动（免得 AGH 起不来）；用户自己改过的绑定不碰；
-改完重启起不来就回滚，绝不把后台锁死。
+"""私有 DNS 的 IPv6 监听（2026-12-15 仓库主人确认，实机两次回滚后修正）：
+dns.bind_hosts 只放 0.0.0.0 本来就是双栈（AGH 官方文档），补 :: 会重复
+绑定起不来，绝不能动；只把 http.address 改 '[::]:端口'（后台/DoH 双栈）。
+没 IPv6 的机器不动；用户自己改过的绑定不碰；起不来回滚。
 """
 import os, sys, tempfile, importlib.util
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -36,7 +36,7 @@ def run_case(txt, has_v6=True):
     return open(y).read()
 
 out = run_case(YAML)
-check("bind_hosts 补上 ::", "- '::'" in out and "- 0.0.0.0" in out)
+check("bind_hosts 不动（0.0.0.0 本来就双栈，补 :: 会重复绑定）", "- 0.0.0.0" in out and "::" not in out.split("bind_hosts:")[1].split("port:")[0])
 check("http.address 改双栈 [::]（带引号，不然 YAML 解析坏）", "address: '[::]:3000'" in out)
 check("带引号的 address 仍能读出后台端口", a._current_web_port() == 3000)
 check("改完重启一次", restarts == ["systemctl restart AdGuardHome"])
@@ -44,8 +44,8 @@ check("改完重启一次", restarts == ["systemctl restart AdGuardHome"])
 out = run_case(YAML, has_v6=False)
 check("没 IPv6：原样不动", out == YAML and restarts == [])
 
-out = run_case(out.replace("0.0.0.0:3000", "'[::]:3000'").replace("- 0.0.0.0", "- 0.0.0.0\n    - '::'"))
-check("已经双栈：不重复改、不重启", restarts == [] and out.count("- '::'") == 1)
+out = run_case(out.replace("0.0.0.0:3000", "'[::]:3000'"))
+check("已经双栈：不重复改、不重启", restarts == [])
 
 custom = YAML.replace("- 0.0.0.0", "- 127.0.0.1").replace("0.0.0.0:3000", "127.0.0.1:3000")
 out = run_case(custom)
