@@ -89,7 +89,7 @@ def print(*args, **kw):                   # noqa: A001 —— 故意盖住内置
 
 # 脚本自身版本号：合并进 main 后 CI 会自动把补丁位 +1 并发布 GitHub Release；
 # 想升大/中版本（如 2.0.0）就手动改这里再合并，CI 会直接用你写的这个号发布。
-SCRIPT_VERSION = "1.1.263"
+SCRIPT_VERSION = "1.1.254"
 
 # 版本：安装时优先问 GitHub（见 latest_gh_release / newest_gh_release）；下面是问不到时的兜底。
 # ⚠ sing-box 必须 ≥1.12（anytls inbound 是 1.12 才加的，1.11 会 FATAL: unknown inbound type: anytls）
@@ -10812,25 +10812,28 @@ def traffic_line():
         if cfg.get("reset_day"):
             import datetime
             start = _cycle_start(int(cfg["reset_day"]), datetime.date.today())
-            try:
-                used = _vnstat_cycle_usage(iface, start, cfg.get("mode", "sum")) if have("vnstat") else 0
-            except Exception:
-                used = 0
+            used, have_data = 0, False
+            if have("vnstat"):
+                try:
+                    used = _vnstat_cycle_usage(iface, start, cfg.get("mode", "sum"))
+                    have_data = True
+                except Exception:
+                    pass
             if cfg.get("calib_cycle") == start.isoformat():   # 校准只在本周期生效
                 used = max(used + int(cfg.get("calib_bytes", 0)), 0)
-            elif not have("vnstat"):
-                raise RuntimeError("no vnstat, no calib")     # 退回内核计数兜底
-            tag = {"sum": "双向", "max": "单向取大",
-                   "out": "只计出站", "in": "只计入站"}.get(cfg.get("mode", "sum"), "双向")
-            quota = cfg.get("quota_gb")
-            if quota:
-                left = max(quota * 1024 ** 3 - used, 0)
+                have_data = True
+            if have_data:
+                tag = {"sum": "双向", "max": "单向取大",
+                       "out": "只计出站", "in": "只计入站"}.get(cfg.get("mode", "sum"), "双向")
+                quota = cfg.get("quota_gb")
                 _t = tag + ("计" if tag in ("双向", "单向取大") else "")
-                return (f"  📊 本周期已用: {_fmt_traffic(used)} / {quota:g} GB"
-                        f"（剩 {_fmt_traffic(left)}，每月 {cfg['reset_day']} 号重置，{_t}）")
-            _t = tag + ("计" if tag in ("双向", "单向取大") else "")
-            return (f"  📊 本周期已用: {_fmt_traffic(used)}"
-                    f"（每月 {cfg['reset_day']} 号重置，{_t}，{iface}）")
+                if quota:
+                    left = max(quota * 1024 ** 3 - used, 0)
+                    return (f"  📊 本周期已用: {_fmt_traffic(used)} / {quota:g} GB"
+                            f"（剩 {_fmt_traffic(left)}，每月 {cfg['reset_day']} 号重置，{_t}）")
+                return (f"  📊 本周期已用: {_fmt_traffic(used)}"
+                        f"（每月 {cfg['reset_day']} 号重置，{_t}，{iface}）")
+            # 设了套餐但没校准、vnstat 也没数据：别整行消失，往下走内核计数兜底（12/15 实机）
         v = _vnstat_stats(iface)
         if v:
             mrx, mtx, drx, dtx = v
