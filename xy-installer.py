@@ -1474,6 +1474,9 @@ def _ipv6_heal():
     for scope in ("all", "default", iface):
         lines.append(f"net.ipv6.conf.{scope}.accept_ra = 2")
         lines.append(f"net.ipv6.conf.{scope}.autoconf = 1")
+        # 关隐私临时地址：地址后缀会轮换，CF 里手填的 AAAA 就对不上了（2026-12-16 Evan 实测：
+        # 旧 AAAA 后缀和新配上的不一样）。服务端要的是稳定地址，不是隐私。
+        lines.append(f"net.ipv6.conf.{scope}.use_tempaddr = 0")
     try:
         with open(IPV6_SYSCTL_FILE, "w") as f:
             f.write("\n".join(lines) + "\n")
