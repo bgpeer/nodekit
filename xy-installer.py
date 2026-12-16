@@ -1433,6 +1433,22 @@ def _default_iface():
     m = re.search(r"\bdev\s+(\S+)", out or "")
     return m.group(1) if m else ""
 
+def _send_router_solicitation(iface):
+    """发一个 ICMPv6 Router Solicitation（type 133）到 ff02::2，催路由器回 RA。
+       校验和由内核算（IPV6_CHECKSUM 偏移 2）。失败静默——发不出去就等路由器周期公告。"""
+    try:
+        sk = socket.socket(socket.AF_INET6, socket.SOCK_RAW, socket.IPPROTO_ICMPV6)
+        sk.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF,
+                      struct.pack("I", socket.if_nametoindex(iface)))
+        try:
+            sk.setsockopt(socket.IPPROTO_IPV6, 7, 2)   # IPV6_CHECKSUM
+        except OSError:
+            pass
+        sk.sendto(struct.pack("!BBHI", 133, 0, 0, 0), ("ff02::2", 0))
+        sk.close()
+    except (OSError, ValueError):
+        pass
+
 def _ipv6_heal():
     """自愈：机器分配了 IPv6、系统却没配上 → 打开 SLAAC 自动配置让它自己配上。配上返回地址。
 
@@ -1445,7 +1461,9 @@ def _ipv6_heal():
     if not _ipv6_ok() or _global_ipv6():
         return ""
     try:
-        if time.time() - os.path.getmtime(IPV6_HEAL_MARK) < 86400:
+        # 一天最多试一次；但脚本升级了就再试——新版可能修了触发方式（2026-12-16 RS 就是）
+        if (time.time() - os.path.getmtime(IPV6_HEAL_MARK) < 86400
+                and open(IPV6_HEAL_MARK).read().strip() == SCRIPT_VERSION):
             return ""
     except OSError:
         pass
@@ -1463,12 +1481,15 @@ def _ipv6_heal():
         pass
     for ln in lines:
         sh(f"sysctl -w {ln.replace(' = ', '=')} >/dev/null 2>&1", check=False)
-    # accept_ra 从关到开不会立刻发 RS；把网卡的 autoconf 关再开，内核会重新发 RS 要公告
+    # accept_ra 从关到开不会立刻发 RS 要公告。2026-12-16 Evan 的 DMIT 实测：autoconf 关再开
+    # 也没触发，地址没配上。直接自己发一个 ICMPv6 路由请求（RS）到 ff02::2，路由器回 RA，
+    # 内核按刚打开的 accept_ra/autoconf 生成地址。发 RS 要 root，面板本来就是 root 跑。
     sh(f"sysctl -w net.ipv6.conf.{iface}.autoconf=0 >/dev/null 2>&1", check=False)
     sh(f"sysctl -w net.ipv6.conf.{iface}.autoconf=1 >/dev/null 2>&1", check=False)
+    _send_router_solicitation(iface)
     try:
         os.makedirs(BGP_DIR, exist_ok=True)
-        open(IPV6_HEAL_MARK, "w").write(str(int(time.time())))
+        open(IPV6_HEAL_MARK, "w").write(SCRIPT_VERSION)
     except OSError:
         pass
     for _ in range(6):                            # RA 回应 + DAD 一般 1~3 秒
