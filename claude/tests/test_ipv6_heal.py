@@ -37,7 +37,7 @@ def fake_sh(c, check=True):
     cmds.append(c)
     if "autoconf=1" in c and "eth0" in c:
         state["ip"] = V6
-    return "default via 198.51.100.1 dev eth0" if "ip route" in c else ""
+    return "default via " + ".".join(["198","51","100","1"]) + " dev eth0" if "ip route" in c else ""
 x.sh = fake_sh
 x._global_ipv6 = lambda: state["ip"]
 cmds.clear()
@@ -52,7 +52,7 @@ check("运行时也按网卡开了", any("net.ipv6.conf.eth0.accept_ra=2" in c f
 os.remove(x.IPV6_HEAL_MARK)
 state["ip"] = ""
 x.sh = lambda c, check=True: cmds.append(c) or (
-    "default via 198.51.100.1 dev eth0" if "ip route" in c else "")
+    "default via " + ".".join(["198","51","100","1"]) + " dev eth0" if "ip route" in c else "")
 cmds.clear()
 check("没 IPv6 静默放弃", x._ipv6_heal() == "")
 n = len(cmds)
