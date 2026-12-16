@@ -1415,6 +1415,69 @@ def _v6(line):
 def _V6_80():
     return _v6("  listen [::]:80;\n")       # 单独拎出来：f-string 里不能写反斜杠（老 Python）
 
+IPV6_SYSCTL_FILE = "/etc/sysctl.d/99-bgpeer-ipv6.conf"
+IPV6_HEAL_MARK = BGP_DIR + "/.ipv6_heal_tried"   # 上次尝试时间戳；没配上的机器别每次进面板都等
+
+def _global_ipv6():
+    """本机已配好的公网 IPv6（没有返回 ''）。UDP connect 只让内核挑源地址，不发包。"""
+    try:
+        sk = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+        sk.connect(("2001:4860:4860::8888", 53))
+        ip = sk.getsockname()[0].split("%")[0]; sk.close()
+        return ip if ipaddress.ip_address(ip).is_global else ""
+    except (OSError, ValueError):
+        return ""
+
+def _default_iface():
+    out = sh("ip route show default 2>/dev/null | head -1", check=False)
+    m = re.search(r"\bdev\s+(\S+)", out or "")
+    return m.group(1) if m else ""
+
+def _ipv6_heal():
+    """自愈：机器分配了 IPv6、系统却没配上 → 打开 SLAAC 自动配置让它自己配上。配上返回地址。
+
+       2026-12-16 Evan 的 DMIT：面板有 IPv6、一个月前系统里也有，重启后没了——开了 IP 转发
+       （组网要的）后 Linux 默认不再接受路由公告（RA）自动配地址，重启前配好的还在、重启后
+       没人再配。accept_ra=2 是「开着转发也接受 RA」的正规开关，net-optimize 写了 all/default
+       但网卡自己的值可能被别处压住，这里按网卡补齐并持久化。机器真没 IPv6（没 RA 回应）就
+       静默放弃，一天最多试一次，不拖慢进面板。静态分配、不发 RA 的商家救不了——脚本猜不到
+       分配的地址，那种只能手动填。"""
+    if not _ipv6_ok() or _global_ipv6():
+        return ""
+    try:
+        if time.time() - os.path.getmtime(IPV6_HEAL_MARK) < 86400:
+            return ""
+    except OSError:
+        pass
+    iface = _default_iface()
+    if not iface:
+        return ""
+    lines = []
+    for scope in ("all", "default", iface):
+        lines.append(f"net.ipv6.conf.{scope}.accept_ra = 2")
+        lines.append(f"net.ipv6.conf.{scope}.autoconf = 1")
+    try:
+        with open(IPV6_SYSCTL_FILE, "w") as f:
+            f.write("\n".join(lines) + "\n")
+    except OSError:
+        pass
+    for ln in lines:
+        sh(f"sysctl -w {ln.replace(' = ', '=')} >/dev/null 2>&1", check=False)
+    # accept_ra 从关到开不会立刻发 RS；把网卡的 autoconf 关再开，内核会重新发 RS 要公告
+    sh(f"sysctl -w net.ipv6.conf.{iface}.autoconf=0 >/dev/null 2>&1", check=False)
+    sh(f"sysctl -w net.ipv6.conf.{iface}.autoconf=1 >/dev/null 2>&1", check=False)
+    try:
+        os.makedirs(BGP_DIR, exist_ok=True)
+        open(IPV6_HEAL_MARK, "w").write(str(int(time.time())))
+    except OSError:
+        pass
+    for _ in range(6):                            # RA 回应 + DAD 一般 1~3 秒
+        time.sleep(0.5)
+        ip = _global_ipv6()
+        if ip:
+            return ip
+    return ""
+
 def _nginx_ws_locations():
     """ws 家族 / xhttp / grpc 的 location 反代块（供 443 或本地 https server 复用）。
 
@@ -14180,6 +14243,9 @@ def main_menu():
         print("  ✓ 已清掉重复的 CDN 节点（订阅地址不变，客户端刷新一次订阅即可）")
     if _acme_cron_heal():
         print("  ✓ 已补上证书自动续期任务（crontab 里原来没有 acme.sh，到期不会自动重签）")
+    _v6addr = _ipv6_heal()                       # 分配了 IPv6 却没配上的机器：打开 SLAAC 自动配上
+    if _v6addr:
+        print(f"  ✓ 已自动配上 IPv6（{_v6addr}），重启后也会自己配")
     fw_sync()                                    # 老装机：开着防火墙、端口没放行的补上（放行了会说一行）
     if fake_site_heal():
         print("  ✓ 伪装站换成了本机生成的站点（每台机器都不一样）")
