@@ -82,7 +82,11 @@ def _dns(name, qtype, server, timeout=3.0):
             out.append(socket.inet_ntoa(rd))
     return out
 
-def dns_txt(n, server="1.1.1.1"): return _dns(n, 16, server)
+def dns_txt(n, server="1.1.1.1"):
+    r = _dns(n, 16, server)
+    if r is None and server == "1.1.1.1":      # 查询失败（超时/被限速）换一家再问一次
+        r = _dns(n, 16, "8.8.8.8")
+    return r
 def dns_a(n, server):             return _dns(n, 1, server)
 def _rev(ip):                     return ".".join(reversed(ip.split(".")))
 def _rev6(ip):
@@ -210,6 +214,29 @@ CARRIER_PAT = {
     "联通": r"CHINA169|CNCGROUP|CHINA\s*UNICOM|CUII|UNICOM",
     "移动": r"CMNET|CHINA\s*MOBILE",
 }
+# 三家骨干/省级常见 ASN。2026-12-16 实测：Cymru 查询时好时坏、AS 名字写法多变，
+# 只靠名字模式把一半测试点误判成「目标存疑」跳过（移动 AS9808 明明是 CMNET 也被跳）。
+# ASN 在表里就直接认，不再看名字和注册地；表外才走名字模式。
+CARRIER_ASN = {
+    "电信": {"4134", "4809", "4847", "4811", "4812", "137266", "139080"},
+    "联通": {"4837", "9929", "17621", "17622", "17623", "10099"},
+    "移动": {"9808", "56040", "56048", "24400", "58807", "56041", "56042"},
+}
+def target_verdict(car, asn, cc, name):
+    """测试点归属校验 → "ok" / "suspect"（明确不是这家，跳过）/ "unverified"（查不到，照测但标注）。
+       查不到不跳过：查询源抖一下就跳过一半点，结论比没测还误导。"""
+    if not asn:
+        return "unverified"
+    if asn in CARRIER_ASN.get(car, ()):
+        return "ok"
+    for other, asns in CARRIER_ASN.items():
+        if other != car and asn in asns:
+            return "suspect"
+    if cc == "CN" and re.search(CARRIER_PAT[car], name or "", re.I):
+        return "ok"
+    if cc and cc != "CN":
+        return "suspect"
+    return "unverified"
 # 8 城 × 三网 = 24 个点。每个都用上面的模式实测校验过归属（见 README）。
 TARGETS = [
     ("电信", "北京", "219.141.136.12"),  ("电信", "上海", "202.96.209.133"),
@@ -515,13 +542,13 @@ def run_targets(targets, workers=6):
     def job(t):
         car, city, ip = t
         asn, _, cc, name = asn_of(ip)
-        # 测试点先验归属：注册地必须是 CN、AS 名字必须对得上这家运营商。
-        # 对不上就标『存疑』跳过——宁可少测，也不拿一个其实不属于该运营商的
-        # 目标去下结论（219.141.136.12 就归在 AS4847 CNIX 而不是 AS4134）。
-        if cc != "CN" or not re.search(CARRIER_PAT[car], name or "", re.I):
+        # 测试点先验归属（target_verdict）：明确是别家/外国才跳过；查不到照测并标注，
+        # 不因为查询源抖动就跳过一半点（2026-12-16 实测教训）。
+        v = target_verdict(car, asn, cc, name)
+        if v == "suspect":
             r = ("suspect", asn, name)
         else:
-            r = ("ok", traceroute(ip), (asn, name))
+            r = ("ok", traceroute(ip), (asn, name), v == "unverified")
         done[0] += 1
         if sys.stdout.isatty():                 # 非 tty 下 \r 不生效，会刷出一堆行
             print(f"\r  进度 {done[0]}/{len(targets)}  ", end="", flush=True)
@@ -562,8 +589,9 @@ def report_routes(num="二"):
             lab, lvl, ms, land = route_verdict(hops, car)
             col, sym = _mark(lvl)
             lat = f"{ms:.0f} ms" if ms else ""
+            note = "（归属未校验）" if len(r) > 3 and r[3] else ""
             print(f"    {col}{sym} {city:<4} {lab:<22}{C['n']}"
-                  f"{C['d']}{('→ ' + land) if land else '':<16}{lat:>9}{C['n']}")
+                  f"{C['d']}{('→ ' + land) if land else '':<16}{lat:>9}{note}{C['n']}")
             verdicts.setdefault(car, []).append((city, lab, lvl))
     return verdicts
 
@@ -588,7 +616,8 @@ def report_routes6(ip6, num="三"):
         lab, lvl, ms, land = route_verdict(r[1], car)
         col, sym = _mark(lvl)
         lat = f"{ms:.0f} ms" if ms else ""
-        print(f"  {col}{sym} {car}  {lab:<22}{C['n']}{C['d']}{('→ ' + land) if land else '':<16}{lat:>9}{C['n']}")
+        note = "（归属未校验）" if len(r) > 3 and r[3] else ""
+        print(f"  {col}{sym} {car}  {lab:<22}{C['n']}{C['d']}{('→ ' + land) if land else '':<16}{lat:>9}{note}{C['n']}")
         verdicts.setdefault(car, []).append((car, lab, lvl))
     return verdicts
 
