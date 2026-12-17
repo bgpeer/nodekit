@@ -24,10 +24,12 @@
     "optimistic": true,
     "timeout": "10s"
   },
+  "ntp": {"enabled": true, "server": "time.apple.com", "server_port": 123, "interval": "30m", "detour": "🎯直连"},
   "experimental": {
     "cache_file": {"enabled": true, "path": "cache.db", "store_fakeip": true, "store_dns": true},
     "clash_api": {"external_controller": "127.0.0.1:9091", "secret": "88888888", "external_ui": "ui", "external_ui_download_url": "https://github.com/MetaCubeX/Yacd-meta/archive/refs/heads/gh-pages.zip", "default_mode": "规则", "access_control_allow_origin": ["*"], "access_control_allow_private_network": true}
   },
+  "http_clients": [{"tag": "direct-download", "detour": "🎯直连"}],
   "inbounds": [
     {"tag": "mixed-in", "type": "mixed", "listen": "0.0.0.0", "listen_port": 7898},
     {"tag": "socks-in", "type": "socks", "listen": "0.0.0.0", "listen_port": 7897},
