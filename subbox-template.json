@@ -80,6 +80,7 @@
     "_NOD_"
   ],
   "route": {
+    "default_http_client": "direct-download",
     "auto_detect_interface": true,
     "final": "🤡漏网之鱼",
     "default_domain_resolver": {"server": "local", "strategy": "prefer_ipv4"},
