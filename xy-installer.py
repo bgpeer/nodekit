@@ -4330,11 +4330,11 @@ def sb_dumps(v, ind=0):
         return "[\n" + ",\n".join(parts) + "\n" + pad + "]"
     return json.dumps(v, ensure_ascii=False)
 
-# ============================================================================ 国家随机分组
-# 扫模板注入的节点名，按国家自动建 url-test 随机组（命中≥阈值才建）；搬自 Mihomo-fx 复写脚本。
+# ============================================================================ 国家自动选择分组
+# 扫模板注入的节点名，按国家自动建 url-test 自动选择组（命中≥阈值才建）；搬自 Mihomo-fx 复写脚本。
 # 三格式共用同一套检测；各格式生成器按自己语法在 _GRP_ / _NAM_ 锚点渲染。
 COUNTRY_THRESHOLD = 2               # 某国节点数 < 该值则不建该组（1=有就建, 2=至少2个）
-OTHER_GROUP = "🎲其他随机"          # 未归入任何国家组的漏网节点收进这里（有漏网才建）
+OTHER_GROUP = "🎲其他自动选择"          # 未归入任何国家组的漏网节点收进这里（有漏网才建）
 # sing-box 出站里"是节点"的类型（用来从模板抽用户手写的静态节点，排除 selector/urltest/direct 等分组）
 _SB_NODE_TYPES = {"vless", "vmess", "trojan", "hysteria2", "hysteria", "tuic", "anytls",
                   "shadowsocks", "shadowtls", "socks", "http", "naive", "ssh", "wireguard"}
@@ -4352,29 +4352,29 @@ def _cc(pat):
                   lambda m: r"\b" + m.group(1) + r"(?:[a-z0-9]|\b)", pat)
 
 COUNTRY_GROUPS = [                  # [组名, 匹配正则]，顺序即面板展示顺序
-    ("🇭🇰香港随机",   r"🇭🇰|\bHK\b|Hong|hong|香港|深港|沪港|京港"),
-    ("🇹🇼台湾随机",   r"🇹🇼|\bTW\b|\bTWN\b|Taiwan|Taipei|台湾|台灣|台北"),
-    ("🇯🇵日本随机",   r"🇯🇵|\bJP\b|Japan|japan|Tokyo|东京|大阪|日本"),
-    ("🇸🇬新加坡随机", r"🇸🇬|\bSG\b|Singapore|singapore|新加坡|狮城"),
-    ("🇰🇷韩国随机",   r"🇰🇷|\bKR\b|Korea|korea|韩国|首尔"),
-    ("🇺🇸美国随机",   r"🇺🇸|🇺🇲|\bUS\b|\bUSA\b|America|美国|洛杉矶|纽约|西雅图|圣何塞|硅谷"),
-    ("🇬🇧英国随机",   r"🇬🇧|\bUK\b|\bGB\b|England|Britain|London|英国|伦敦"),
-    ("🇩🇪德国随机",   r"🇩🇪|\bDE\b|Germany|German|Frankfurt|德国|法兰克福"),
-    ("🇳🇱荷兰随机",   r"🇳🇱|\bNL\b|Netherlands|Holland|Amsterdam|荷兰|阿姆斯特丹"),
-    ("🇫🇷法国随机",   r"🇫🇷|\bFR\b|France|Paris|法国|巴黎"),
-    ("🇨🇦加拿大随机",  r"🇨🇦|\bCA\b|Canada|加拿大|多伦多"),
-    ("🇦🇺澳洲随机",    r"🇦🇺|\bAU\b|Australia|Sydney|澳大利亚|悉尼"),
-    ("🇷🇺俄罗斯随机",  r"🇷🇺|\bRU\b|Russia|Moscow|俄罗斯|莫斯科"),
-    ("🇮🇳印度随机",    r"🇮🇳|India|india|Mumbai|Delhi|Bangalore|Bengaluru|Chennai|印度|孟买|新德里|班加罗尔"),
-    ("🇻🇳越南随机",    r"🇻🇳|Vietnam|vietnam|Hanoi|Saigon|越南|河内|胡志明|西贡"),
-    ("🇲🇾马来西亚随机", r"🇲🇾|Malaysia|malaysia|Kuala|马来|吉隆坡"),
-    ("🇹🇭泰国随机",    r"🇹🇭|\bTH\b|Thailand|thailand|Bangkok|泰国|曼谷"),
-    ("🇮🇩印尼随机",    r"🇮🇩|Indonesia|indonesia|Jakarta|印尼|印度尼西亚|雅加达"),
-    ("🇵🇭菲律宾随机",  r"🇵🇭|\bPH\b|Philippines|philippines|Manila|菲律宾|马尼拉"),
-    ("🇹🇷土耳其随机",  r"🇹🇷|Turkey|turkey|Türkiye|Istanbul|土耳其|伊斯坦布尔"),
-    ("🇦🇪阿联酋随机",  r"🇦🇪|\bUAE\b|Emirates|Dubai|阿联酋|迪拜|阿布扎比"),
-    ("🇧🇷巴西随机",    r"🇧🇷|\bBR\b|Brazil|brazil|Brasil|巴西|圣保罗"),
-    ("🇦🇷阿根廷随机",  r"🇦🇷|\bAR\b|Argentina|argentina|阿根廷|布宜诺斯艾利斯"),
+    ("🇭🇰香港自动选择",   r"🇭🇰|\bHK\b|Hong|hong|香港|深港|沪港|京港"),
+    ("🇹🇼台湾自动选择",   r"🇹🇼|\bTW\b|\bTWN\b|Taiwan|Taipei|台湾|台灣|台北"),
+    ("🇯🇵日本自动选择",   r"🇯🇵|\bJP\b|Japan|japan|Tokyo|东京|大阪|日本"),
+    ("🇸🇬新加坡自动选择", r"🇸🇬|\bSG\b|Singapore|singapore|新加坡|狮城"),
+    ("🇰🇷韩国自动选择",   r"🇰🇷|\bKR\b|Korea|korea|韩国|首尔"),
+    ("🇺🇸美国自动选择",   r"🇺🇸|🇺🇲|\bUS\b|\bUSA\b|America|美国|洛杉矶|纽约|西雅图|圣何塞|硅谷"),
+    ("🇬🇧英国自动选择",   r"🇬🇧|\bUK\b|\bGB\b|England|Britain|London|英国|伦敦"),
+    ("🇩🇪德国自动选择",   r"🇩🇪|\bDE\b|Germany|German|Frankfurt|德国|法兰克福"),
+    ("🇳🇱荷兰自动选择",   r"🇳🇱|\bNL\b|Netherlands|Holland|Amsterdam|荷兰|阿姆斯特丹"),
+    ("🇫🇷法国自动选择",   r"🇫🇷|\bFR\b|France|Paris|法国|巴黎"),
+    ("🇨🇦加拿大自动选择",  r"🇨🇦|\bCA\b|Canada|加拿大|多伦多"),
+    ("🇦🇺澳洲自动选择",    r"🇦🇺|\bAU\b|Australia|Sydney|澳大利亚|悉尼"),
+    ("🇷🇺俄罗斯自动选择",  r"🇷🇺|\bRU\b|Russia|Moscow|俄罗斯|莫斯科"),
+    ("🇮🇳印度自动选择",    r"🇮🇳|India|india|Mumbai|Delhi|Bangalore|Bengaluru|Chennai|印度|孟买|新德里|班加罗尔"),
+    ("🇻🇳越南自动选择",    r"🇻🇳|Vietnam|vietnam|Hanoi|Saigon|越南|河内|胡志明|西贡"),
+    ("🇲🇾马来西亚自动选择", r"🇲🇾|Malaysia|malaysia|Kuala|马来|吉隆坡"),
+    ("🇹🇭泰国自动选择",    r"🇹🇭|\bTH\b|Thailand|thailand|Bangkok|泰国|曼谷"),
+    ("🇮🇩印尼自动选择",    r"🇮🇩|Indonesia|indonesia|Jakarta|印尼|印度尼西亚|雅加达"),
+    ("🇵🇭菲律宾自动选择",  r"🇵🇭|\bPH\b|Philippines|philippines|Manila|菲律宾|马尼拉"),
+    ("🇹🇷土耳其自动选择",  r"🇹🇷|Turkey|turkey|Türkiye|Istanbul|土耳其|伊斯坦布尔"),
+    ("🇦🇪阿联酋自动选择",  r"🇦🇪|\bUAE\b|Emirates|Dubai|阿联酋|迪拜|阿布扎比"),
+    ("🇧🇷巴西自动选择",    r"🇧🇷|\bBR\b|Brazil|brazil|Brasil|巴西|圣保罗"),
+    ("🇦🇷阿根廷自动选择",  r"🇦🇷|\bAR\b|Argentina|argentina|阿根廷|布宜诺斯艾利斯"),
 ]
 COUNTRY_GROUPS = [(g, _cc(p)) for g, p in COUNTRY_GROUPS]    # 统一放宽右边界（见 _cc）
 
@@ -4401,19 +4401,19 @@ def other_members(names, present):
 # ---------------------------------------------------------------------------- 中国节点
 # 中国节点（回国 / 国内 BGP / 装在国内机上的节点，或模板里手写的）不该混进出国用的组：
 # 被手选或被 url-test 挑中，国外流量就绕到国内机上了。与 Mihomo-fx 复写脚本同一套做法：
-#   · 收进 🎯直连（可手选单节点）+ 隐藏的 🇨🇳中国随机（国内地址测速，只挂在 🎯直连 下）；
-#   · 从其它出国用途的组（🌍全球加速 / ♻️全部随机 / 🎲其他随机 / 服务组）剔除；
+#   · 收进 🎯直连（可手选单节点）+ 隐藏的 🇨🇳中国自动选择（国内地址测速，只挂在 🎯直连 下）；
+#   · 从其它出国用途的组（🌍全球加速 / ♻️全部自动选择 / 🎲其他自动选择 / 服务组）剔除；
 #   · 不受 COUNTRY_THRESHOLD 约束，有 1 个就生效。
 # 只认 🇨🇳 国旗、独立单词 CN/cn、"中国大陆"。故意【不】走 _cc 放宽——放宽后 CN2/CNIX
 # 这类线路标记会被误收。同时命中其它国家的（🇨🇳台湾、深港中转、CN→JP 中转）不算大陆，
 # 仍归原国家组。
 # 全是中国节点时不剔除：剔完出国组就空了（sing-box 空组直接 FATAL），保持原样。
-CN_GROUP = "🇨🇳中国随机"
+CN_GROUP = "🇨🇳中国自动选择"
 CN_PAT = r"🇨🇳|\bCN\b|\bcn\b|中国大陆"
 CN_TEST_URL = "http://connect.rom.miui.com/generate_204"   # 国内机连不上 gstatic，不能拿它测
 DIRECT_GROUP = "🎯直连"
 OTHER_CC_PAT = "|".join(p for _, p in COUNTRY_GROUPS)
-# 这些组保留中国节点：直连两件套、国家组（自带精确 filter）、其他随机（自己排过）、
+# 这些组保留中国节点：直连两件套、国家组（自带精确 filter）、其他自动选择（自己排过）、
 # 链式中转（国内 BGP 机做前置跳板是正经用法）、GLOBAL（全局模式什么都能选）
 CN_KEEP = {DIRECT_GROUP, CN_GROUP, OTHER_GROUP, "GLOBAL", "🔗链式中转"} | {g for g, _ in COUNTRY_GROUPS}
 _CN_RX, _OTHER_CC_RX = re.compile(CN_PAT), re.compile(OTHER_CC_PAT)
@@ -4436,7 +4436,7 @@ def cn_split(names):
     return cn, bool(cn) and len(cn) < len([n for n in names if n])
 
 def _sb_country_groups(tags, existing=()):
-    """sing-box 国家随机组：无 filter，按正则算好每国成员显式列入 urltest。
+    """sing-box 国家自动选择组：无 filter，按正则算好每国成员显式列入 urltest。
        返回 (国家组对象列表, 组名列表)。tag 用原始名（保留 🇺🇲 等，匹配用归一名）。
 
        existing：模板 outbounds 里已有的 tag。**同名的不再生成**，让模板里那个说了算——
@@ -4449,9 +4449,9 @@ def _sb_country_groups(tags, existing=()):
     mk = lambda tag, members, url="https://www.gstatic.com/generate_204": {
         "tag": tag, "type": "urltest", "outbounds": members, "url": url,
         "interval": "120s", "tolerance": 30}
-    if cn and CN_GROUP not in existing:                  # 🇨🇳中国随机：只挂在 🎯直连 下，不进 names
+    if cn and CN_GROUP not in existing:                  # 🇨🇳中国自动选择：只挂在 🎯直连 下，不进 names
         objs.append(mk(CN_GROUP, cn, CN_TEST_URL))
-    if not present:                                      # 没有任何国家 → 不建国家组（含"其他随机"），与 mihomo 一致
+    if not present:                                      # 没有任何国家 → 不建国家组（含"其他自动选择"），与 mihomo 一致
         return objs, []
     for gname, pat, _ in present:
         rx = re.compile(pat)
@@ -4470,8 +4470,8 @@ def _sb_country_groups(tags, existing=()):
     return objs, names
 
 def _cn_into_direct(members, cn):
-    """🎯直连 的成员里挂上中国节点：DIRECT 后面插 🇨🇳中国随机，单节点追加在末尾
-       （与 mihomo 侧 include-all 的效果同序：DIRECT / 🇨🇳中国随机 / 🌍… / 各中国单节点）。
+    """🎯直连 的成员里挂上中国节点：DIRECT 后面插 🇨🇳中国自动选择，单节点追加在末尾
+       （与 mihomo 侧 include-all 的效果同序：DIRECT / 🇨🇳中国自动选择 / 🌍… / 各中国单节点）。
        已经在里面的不重复加。"""
     out = list(members)
     if CN_GROUP not in out:
@@ -4723,11 +4723,11 @@ def _sr_group_names(tpl):
 _SR_NOT_CN = f"^(?!.*(?:{CN_PAT})).*|.*(?:{OTHER_CC_PAT})"        # 不是中国节点：没中国标记，或者带了别国标记
 _SR_IS_CN = f"^(?!.*(?:{OTHER_CC_PAT})).*(?:{CN_PAT})"            # 中国节点：没别国标记、有中国标记
 def _sr_other_rx(pats):
-    """漏网节点（🎲其他随机）：不属于任何已建国家组，也不是中国节点。"""
+    """漏网节点（🎲其他自动选择）：不属于任何已建国家组，也不是中国节点。"""
     return f"^(?!.*(?:{'|'.join(pats)}))(?:(?!.*(?:{CN_PAT})).*|.*(?:{OTHER_CC_PAT}))"
 
 def _sr_country_groups(names_list, existing=(), regex=False):
-    """shadowrocket 国家随机组：显式列成员（不依赖 shadowrocket 正则引擎，稳）。
+    """shadowrocket 国家自动选择组：显式列成员（不依赖 shadowrocket 正则引擎，稳）。
        regex=True（节点走订阅、不在配置里）：改成 policy-regex-filter 按名字收，正则见上。
        返回 (组定义行文本, 拼进服务组的组名片段[前导逗号, 裸名])。
 
@@ -4740,10 +4740,10 @@ def _sr_country_groups(names_list, existing=(), regex=False):
     U = "url=http://www.gstatic.com/generate_204,interval=120,tolerance=30,timeout=5"
     existing = set(existing)
     lines, gnames = [], []
-    if cn and CN_GROUP not in existing:                  # 🇨🇳中国随机：国内地址测速，不进 gnames
+    if cn and CN_GROUP not in existing:                  # 🇨🇳中国自动选择：国内地址测速，不进 gnames
         lines.append(f"{CN_GROUP} = url-test,{('policy-regex-filter=' + _SR_IS_CN) if regex else ','.join(cn)},"
                      f"url={CN_TEST_URL},interval=120,tolerance=30,timeout=5")
-    if not present:                                      # 没有任何国家 → 不建国家组（含"其他随机"），与 mihomo 一致
+    if not present:                                      # 没有任何国家 → 不建国家组（含"其他自动选择"），与 mihomo 一致
         return "\n".join(lines), ""
     for gname, pat, _ in present:
         rx = re.compile(pat)
@@ -4766,11 +4766,11 @@ _SR_NAMES_RE = re.compile(r",?" + A_NAMES + r"(,?)")   # 锚点连同前后可�
 def _sr_fill_names(tpl, frag):
     """展开 _NAM_（国家组名），但跳过该行已经写死的名字。
 
-       逗号归模板管：模板写成 `...,♻️全部随机,_NAM_,policy-regex-filter=...`，
+       逗号归模板管：模板写成 `...,♻️全部自动选择,_NAM_,policy-regex-filter=...`，
        锚点只负责填名字，不再自带前导逗号——这样模板本身就是一份读得通的成员列表。
 
        两种写法都认：锚点前的逗号可有可无（老模板、以及照老模板改的自定义模板是
-       `♻️全部随机_NAM_` 粘在一起写的）。统一"把前面那个逗号吃掉、自己补
+       `♻️全部自动选择_NAM_` 粘在一起写的）。统一"把前面那个逗号吃掉、自己补
        回来"，新旧模板渲染结果一致。没名字可填时（国家组已在模板里写死，或压根没
        检出国家）则连同紧邻的一个逗号一起吃掉，免得留下 ",," 或行尾多一个逗号。
 
@@ -4778,7 +4778,7 @@ def _sr_fill_names(tpl, frag):
        就是这么写的，配 policy-regex-filter 让客户端自己收拢节点）。这种组
        _sr_country_groups 不会重复生成，但仍会把名字放进 frag——它得指向模板里的
        同名组。这时全局 replace 会让同一行出现两遍同一个组。按行去重之后：
-       模板写死的照旧，只有模板里没有的国家（英国、德国、🎲其他随机…）才追加进去。"""
+       模板写死的照旧，只有模板里没有的国家（英国、德国、🎲其他自动选择…）才追加进去。"""
     names = [n for n in frag.split(",") if n]
     def one(line):
         add = ",".join(n for n in names if n not in line)
@@ -4793,7 +4793,7 @@ def _sr_fill_names(tpl, frag):
 def _sr_cn_isolate(tpl, names, regex=False):
     """小火箭的中国节点隔离（见 CN_PAT 那段）。没有中国节点时原样返回。
 
-       🎯直连：DIRECT 后面插 🇨🇳中国随机，中国单节点插在第一个 key=value 参数前。
+       🎯直连：DIRECT 后面插 🇨🇳中国自动选择，中国单节点插在第一个 key=value 参数前。
        出国组：`policy-regex-filter=.*` 会把中国节点一起收进去。小火箭的正则引擎这里跑
        不了、没法验证负向前瞻，所以不去改正则，而是把这一项换成【显式列出的非中国节点】
        ——跟国家组的"显式列成员"同一个思路。只动 `.*` 这一种写法：别的正则是模板作者
@@ -4816,7 +4816,7 @@ def _sr_cn_isolate(tpl, names, regex=False):
             pol = items[1:first_kv]
             if CN_GROUP not in pol:
                 pol.insert(pol.index("DIRECT") + 1 if "DIRECT" in pol else 0, CN_GROUP)
-            if not regex:                                # 节点走订阅时单个中国节点不在配置里：只挂 🇨🇳中国随机
+            if not regex:                                # 节点走订阅时单个中国节点不在配置里：只挂 🇨🇳中国自动选择
                 pol += [n for n in cn if n not in pol]
             items = items[:1] + pol + items[first_kv:]
         elif drop and gname not in CN_KEEP and "policy-regex-filter=.*" in items and regex:
@@ -5010,7 +5010,7 @@ def tpl_group_names(tpl):
     return out
 
 def _mihomo_country(names, existing=()):
-    """mihomo 国家随机组：返回 (组定义 yaml 行, 拼进🌍全球加速的组名片段)。无国家则空串。
+    """mihomo 国家自动选择组：返回 (组定义 yaml 行, 拼进🌍全球加速的组名片段)。无国家则空串。
        用 filter+include-all，客户端按正则自动收拢；filter 用单引号 YAML 串避免 \\b 被转义。
 
        existing：模板 proxy-groups 里已有的组名。**同名的不再生成**，让模板里那个说了算——
@@ -5025,7 +5025,7 @@ def _mihomo_country(names, existing=()):
     existing = set(existing)
     lines, gnames = [], []
     if cn and CN_GROUP not in existing:
-        # 🇨🇳中国随机：只挂在 🎯直连 下（_mihomo_cn_isolate），不进 gnames。
+        # 🇨🇳中国自动选择：只挂在 🎯直连 下（_mihomo_cn_isolate），不进 gnames。
         # exclude-filter 踢掉同时带其它国家标记的（🇨🇳台湾 / 深港中转），国内地址测速。
         lines.append(f"  - {{name: \"{CN_GROUP}\", <<: *COUNTRY_COMMON, filter: '{CN_PAT}', "
                      f"exclude-filter: '{OTHER_CC_PAT}', url: \"{CN_TEST_URL}\", hidden: true}}")
@@ -5035,7 +5035,7 @@ def _mihomo_country(names, existing=()):
         if gname not in existing:
             lines.append(f"  - {{name: \"{gname}\", <<: *COUNTRY_COMMON, filter: '{pat}', hidden: true}}")
         gnames.append(gname)
-    if OTHER_GROUP and other_members(names, present):          # 有漏网节点才建"其他随机"
+    if OTHER_GROUP and other_members(names, present):          # 有漏网节点才建"其他自动选择"
         if OTHER_GROUP not in existing:
             # 中国节点也排掉（服务器这边 other_members 已经不算它们），按名字精确排（见 cn_exact_re）
             allpat = "|".join([p for _, p, _ in present] + ([cn_exact_re(cn)] if cn else []))
@@ -5069,7 +5069,7 @@ def _mh_sq(v):
 def _mihomo_cn_isolate(tpl, names):
     """mihomo 的中国节点隔离（见 CN_PAT 那段）。没有中国节点时原样返回。
 
-       🎯直连：proxies 里 DIRECT 后面插 🇨🇳中国随机；组本身没有 include-all 的，补上
+       🎯直连：proxies 里 DIRECT 后面插 🇨🇳中国自动选择；组本身没有 include-all 的，补上
        include-all + filter（中国节点）+ exclude-filter（其它国家标记），把中国单节点扫进来。
        注意这里绝不能加 exclude-type: direct —— 它会把 proxies 里的 DIRECT 一起踢掉。
        出国组：proxy-groups 里凡是 include-all（自己写的，或经 <<: *锚点 继承的）且不在
@@ -5814,7 +5814,7 @@ _MH_NAMES_RE = re.compile(r',[ \t]*"%s"|"%s"|%s' % (A_NAMES, A_NAMES, A_NAMES))
 def _mihomo_fill_names(tpl, frag):
     """把 _NAM_ 换成国家组名（frag 形如 ', "🇯🇵日本", "🇺🇸美国"'）。
 
-       模板写成 `["🌍全球加速","♻️全部随机","🎯直连","_NAM_"]`——锚点是个正常的
+       模板写成 `["🌍全球加速","♻️全部自动选择","🎯直连","_NAM_"]`——锚点是个正常的
        带引号列表项，逗号归模板管，这样模板本身就是一份能解析的 YAML。老模板、以及照
        老模板改的自定义模板是 `"🎯直连"_NAM_` 粘在一起写的，逗号藏在 frag 里，
        两种都认：把锚点连同前面的逗号和引号一起吃掉，再由 frag 自己补上逗号。
@@ -6250,7 +6250,7 @@ def rename_prefix():
     print("=" * 60)
     print(f"  当前前缀：{cur or '(无)'}      节点名 = 前缀·协议名")
     print("  例：🇯🇵 / 🇺🇸2 / 东京 / DMIT / 家宽")
-    print("  ⓘ 前缀带国旗或国家代码(JP/US/HK…)，客户端才能自动分出「日本随机」这类分组。")
+    print("  ⓘ 前缀带国旗或国家代码(JP/US/HK…)，客户端才能自动分出「日本自动选择」这类分组。")
     new = _ask_free("  新前缀（回车取消；输 - 表示不要前缀）：", confirm=False).strip()   # 下面有预览 + y 确认
     if not new:
         print("  已取消。"); return
