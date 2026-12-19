@@ -22,7 +22,11 @@ acme 证书状态；只**写**它自己的 `/etc/nginx/conf.d/media-stack.conf` 
 
 **端口**：不占 80/443。Emby 的 8096 会被收进 `127.0.0.1`（直连它会绕过 302 拦截，
 退化成服务器中转），对外只走 MediaWarp。
-首页导航页对外走 HOMEPAGE_PORT（容器里还是容器端口，改端口只改 media-stack.py 里那一个常量）；向导端口留给 AdGuard Home，别再把别的服务往上放。
+首页导航页（Homepage）零认证，端口永远只绑 `127.0.0.1`（改端口只改 media-stack.py 里
+HOMEPAGE_PORT 那一个常量）：**有域名**时从 `home.域名` 进，前面有 nginx Basic Auth 那道
+密码（装的时候默认开）；**没域名**时导航页不对外、没有 IP:端口地址，谁扫到都看不到，
+Emby / OpenList / MediaWarp 照旧用 IP:端口直连（它们有各自账号），想要导航页就得配域名。
+向导端口留给 AdGuard Home，别再把别的服务往上放。
 
 ## 菜单
 
