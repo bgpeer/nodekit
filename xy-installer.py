@@ -15292,10 +15292,13 @@ def install_flow():
     xr_default = [n for n in XRAY if n != "trojan"] if core == "3" else None
     if not domain:
         # 没域名：回车默认先把只能自签的剔掉（手动勾/0 全选照样能装，选完还有一轮确认兜底）
-        _risky_list = selfsigned_risky(list(SB), list(XRAY))
+        # 提醒只列所选核心的（只装 xray 时别混 sing-box 的，也别提 xray 没有的 hy2）
+        _risky_list = selfsigned_risky(list(SB) if core in ("1", "3") else [],
+                                       list(XRAY) if core in ("2", "3") else [])
         _risky = set(_risky_list)
+        _keep = "reality / hy2" if core in ("1", "3") else "reality"
         ui_warn(f"没域名：{'、'.join(_risky_list)} 只能自签证书，一被探测就露馅、容易封 IP；"
-                "下面回车默认不装这几个，只装 reality / hy2")
+                f"下面回车默认不装这几个，只装 {_keep}")
         sb_default = [n for n in (sb_default if sb_default is not None else SB) if n not in _risky]
         xr_default = [n for n in (xr_default if xr_default is not None else XRAY) if n not in _risky]
     if core in ("1", "3"):
