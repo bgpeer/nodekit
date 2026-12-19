@@ -102,7 +102,7 @@ def bj_fmt(fmt, ts=None):
 
 # 版本号：改了代码就 +1，让「8 更新」能显示 vX → vY。
 # 仓库主人定的规矩：只动最后一位，1.5.0 一路加到 1.5.999，前两位不要自己动。
-SCRIPT_VERSION = "1.5.434"
+SCRIPT_VERSION = "1.5.435"
 _T_LOAD = time.monotonic()      # 开播计时用：脚本从这儿开始加载（见 do_heal_gate）
 
 # 本脚本在仓库里的地址，「更新」时用它把自己换成最新版
@@ -800,6 +800,8 @@ def gen_compose(cfg):
 """)
 
     if cfg["homepage"]:
+        # 导航页零认证：永远只绑本机。没域名时不对外开（谁扫到谁能看，2026-12-19）；
+        # 有域名时由 nginx 反代 + Basic Auth 那道密码挡在前面。
         parts.append(f"""  homepage:
     image: ghcr.io/gethomepage/homepage:latest
     container_name: homepage
@@ -812,7 +814,7 @@ def gen_compose(cfg):
     volumes:
       - {d}/homepage/config:/app/config
     ports:
-      - "{bind}{HOMEPAGE_PORT}:{HOMEPAGE_CONTAINER_PORT}"
+      - "127.0.0.1:{HOMEPAGE_PORT}:{HOMEPAGE_CONTAINER_PORT}"
     networks: [mediastack]
 """)
 
@@ -13484,8 +13486,11 @@ def build_summary(cfg, colored=True):
     for sub, port, container, label in SUBDOMAINS:
         if sub == "home" and not cfg["homepage"]:
             continue
-        url = (f"https://{sub}.{cfg['domain']}" if cfg["has_domain"]
-               else f"http://{cfg['host_ip']}:{port}")
+        if sub == "home" and not cfg["has_domain"]:
+            url = "（没域名不对外，导航页只绑本机）"
+        else:
+            url = (f"https://{sub}.{cfg['domain']}" if cfg["has_domain"]
+                   else f"http://{cfg['host_ip']}:{port}")
         if container == "openlist":
             cred = f"{cfg['ol_user']} / {cfg['ol_pass']}"
         elif container == "emby":
