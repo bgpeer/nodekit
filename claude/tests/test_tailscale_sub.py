@@ -132,8 +132,8 @@ if yaml:
     check("mihomo：手动 select 分组（全球加速）展开后 exclude-type 还是 direct、include-all 开着（Tailscale 扫得进去）",
           grps["🌍全球加速"].get("exclude-type") == "direct"
           and grps["🌍全球加速"].get("include-all") is True)
-    check("mihomo：测速组（全部随机）展开后 exclude-type 带 tailscale（不拿它测速）",
-          grps["♻️全部随机"].get("exclude-type") == "direct|tailscale")
+    check("mihomo：测速组（全部自动选择）展开后 exclude-type 带 tailscale（不拿它测速）",
+          grps["♻️全部自动选择"].get("exclude-type") == "direct|tailscale")
     check("mihomo：节点带 exit-node: auto:any（点它能上外网，不用写死某台机器的 IP）",
           any(p.get("exit-node") == "auto:any" for p in cy["proxies"] if p.get("type") == "tailscale"))
 check("mihomo：再生成一次不叠加（规则、节点都不重复）",
@@ -161,7 +161,7 @@ check("sing-box：手动 selector（🌍代理、抖音、TikTok 等）的 outbo
       "Tailscale" in sel["🌍代理"] and "Tailscale" in sel["🎷抖音"] and "Tailscale" in sel["🎬TikTok"]
       and all("Tailscale" in v for k, v in sel.items()
               if k not in ("⛩️阿里腾讯", "🎯直连", "🤡漏网之鱼")))
-check("sing-box：urltest 组（♻️随机等）不带 Tailscale（测速不拿它当出口）",
+check("sing-box：urltest 组（♻️自动选择等）不带 Tailscale（测速不拿它当出口）",
       not any("Tailscale" in (o.get("outbounds") or [])
               for o in cj["outbounds"] if isinstance(o, dict) and o.get("type") == "urltest"))
 check("sing-box：写死成员的特殊分组（⛩️阿里腾讯、🎯直连、🤡漏网之鱼）不带 Tailscale",
@@ -266,7 +266,7 @@ check("mihomo 助手：flow 式 anchor 只补两处测速组，AUTO_COMMON 不�
       r.count("exclude-type: direct|tailscale") == 2
       and "exclude-type: direct, filter" in r)
 t_block = ("rules:\n  - MATCH,DIRECT\nproxy-groups:\n"
-           "  - name: 全部随机\n    type: url-test\n    include-all: true\n    exclude-type: direct\n"
+           "  - name: 全部自动选择\n    type: url-test\n    include-all: true\n    exclude-type: direct\n"
            "  - name: 全球加速\n    type: select\n    include-all: true\n    exclude-type: direct\n")
 r = x._mihomo_tailscale(t_block, FAKE_KEY)
 check("mihomo 助手：block 式写法也只补测速组（type: url-test 下面那行的 exclude-type），select 组不动",
@@ -280,8 +280,8 @@ check("sing-box 助手：没有 endpoints 段也建得起来，规则插在 ip_i
       cfg["endpoints"] == [{"type": "tailscale", "tag": "Tailscale", "auth_key": FAKE_KEY}]
       and cfg["route"]["rules"][0] == {"ip_cidr": [TS_CIDR], "outbound": "Tailscale"})
 cfg4 = {"outbounds": [
-    {"tag": "🌍代理", "type": "selector", "outbounds": ["♻️随机", "🇺🇸1·x"]},
-    {"tag": "♻️随机", "type": "urltest", "outbounds": ["🇺🇸1·x"]},
+    {"tag": "🌍代理", "type": "selector", "outbounds": ["♻️自动选择", "🇺🇸1·x"]},
+    {"tag": "♻️自动选择", "type": "urltest", "outbounds": ["🇺🇸1·x"]},
     {"tag": "🎯直连", "type": "selector", "outbounds": ["DIRECT", "🌍代理"]},
     {"tag": "⛩️阿里腾讯", "type": "selector", "outbounds": ["🎯直连", "🌍代理"]},
     {"tag": "🤡漏网之鱼", "type": "selector", "outbounds": ["🌍代理", "🎯直连"]},
