@@ -21,6 +21,10 @@ cfg = {"has_domain": True, "install_dir": "/tmp/ms-test", "homepage": True,
 compose = m.gen_compose(cfg)
 check("新装的 compose：宿主机 2999 → 容器 3000", '"127.0.0.1:2999:3000"' in compose)
 check("新装的 compose：宿主机上不再有 3000:3000", '"127.0.0.1:3000:3000"' not in compose)
+cfg_nd = dict(cfg, has_domain=False)
+compose_nd = m.gen_compose(cfg_nd)
+check("没域名：导航页也只绑本机、不对外（零认证谁扫到谁能看）",
+      '"127.0.0.1:2999:3000"' in compose_nd and '"2999:3000"' not in compose_nd)
 src = open(os.path.join(ROOT, "media-stack.py"), encoding="utf-8").read()
 HP = '"homepage": f"http' + '://home' + 'page:{HOMEPAGE_CONTAINER_PORT}"'   # 拼出来，claude/ 里不留网址字面量
 check("容器内健康检查走 HOMEPAGE_CONTAINER_PORT（容器里监听的还是 3000，别动）",
