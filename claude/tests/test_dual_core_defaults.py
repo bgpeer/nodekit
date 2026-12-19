@@ -21,7 +21,8 @@ def run(core):
     m._pick = pick
     m._installed_state = lambda: ({}, [], [])
     m.read_saved_links = lambda: []
-    ans = iter([core])
+    m.cert_info = lambda: {"exists": False, "domain": "", "wildcard": False, "issuer": "", "secs": 0}
+    ans = iter(["example.com", core])   # 第一步先问域名（2026-12-19），第二步选核心
     m._ask = lambda p="": next(ans, "")
     with contextlib.redirect_stdout(io.StringIO()):
         try:

@@ -15266,27 +15266,8 @@ def install_flow():
     print("=" * 60)
     print("  sing-box + xray 交互安装")
     print("=" * 60)
-    ui_items([(1, "sing-box（默认）", None), (2, "xray", None), (3, "两个都装", None)])
-    core = _ask("选择核心（回车 = 1）: ") or "1"
-
-    sb_names, xr_names = [], []
-    # 两个都装时的回车默认（仓库主人 10/29）：xray 装全部、只是 trojan 不默认（最早被封端口的就是它，要的手动勾）；
-    # sing-box 只装 xray 没有的，再加 reality-vision——xray 的 reality 只收带 X25519MLKEM768 的客户端，
-    # sing-box App / Hiddify / NekoBox 连不上（见 _local_xray_reality），不留 sing-box 这个，用它们的人就一个 reality 都没有。
-    # 两边的 reality-vision 各借一个大站（见 _xr_sni）。只装一个核心时回车照旧全装；0/all 永远全装。
-    sb_default = [n for n in SB if n not in XRAY or n == "reality-vision"] if core == "3" else None
-    xr_default = [n for n in XRAY if n != "trojan"] if core == "3" else None
-    if core in ("1", "3"):
-        sb_names = _pick("【sing-box 协议】", list(SB), default=sb_default)
-    if core in ("2", "3"):
-        xr_names = _pick("【xray 协议】", list(XRAY), default=xr_default)
-    if not sb_names and not xr_names:
-        print("没选任何协议，退出。"); return
-    if {"reality-vision", "reality-grpc"} & set(xr_names):
-        # xray 新版 reality 只收带 X25519MLKEM768 的客户端，sing-box 系客户端握手被拒（见 _local_xray_reality），
-        # sing-box 订阅会自动跳过这几条；sing-box 内核开的 reality 所有客户端都能连
-        ui_tip("xray 的 reality-vision / grpc：sing-box App / Hiddify / NekoBox 连不上，给它们用请装在 sing-box 内核")
-
+    # 第一步先问域名（仓库主人 2026-12-19）：有没有域名决定后面协议怎么选——
+    # 没域名的人先知道，选协议时回车默认就不带只能自签的那几个，省得选完再被劝退一轮。
     # 证书可能是先在『15 域名证书管理』里装好的（那边不需要先有节点）。这里认出来，
     # 把域名直接摆上、回车即用，免得手打错一个字符就变成重新申请一张。
     _ci = cert_info()
@@ -15299,6 +15280,35 @@ def install_flow():
         domain = _ci["domain"] if not domain else ("" if domain.lower() == "n" else domain)
     else:
         domain = _ask("\n域名(有则走 acme 真证书, 回车=自签): ")
+    ui_items([(1, "sing-box（默认）", None), (2, "xray", None), (3, "两个都装", None)])
+    core = _ask("选择核心（回车 = 1）: ") or "1"
+
+    sb_names, xr_names = [], []
+    # 两个都装时的回车默认（仓库主人 10/29）：xray 装全部、只是 trojan 不默认（最早被封端口的就是它，要的手动勾）；
+    # sing-box 只装 xray 没有的，再加 reality-vision——xray 的 reality 只收带 X25519MLKEM768 的客户端，
+    # sing-box App / Hiddify / NekoBox 连不上（见 _local_xray_reality），不留 sing-box 这个，用它们的人就一个 reality 都没有。
+    # 两边的 reality-vision 各借一个大站（见 _xr_sni）。只装一个核心时回车照旧全装；0/all 永远全装。
+    sb_default = [n for n in SB if n not in XRAY or n == "reality-vision"] if core == "3" else None
+    xr_default = [n for n in XRAY if n != "trojan"] if core == "3" else None
+    if not domain:
+        # 没域名：回车默认先把只能自签的剔掉（手动勾/0 全选照样能装，选完还有一轮确认兜底）
+        _risky_list = selfsigned_risky(list(SB), list(XRAY))
+        _risky = set(_risky_list)
+        ui_warn(f"没域名：{'、'.join(_risky_list)} 只能自签证书，一被探测就露馅、容易封 IP；"
+                "下面回车默认不装这几个，只装 reality / hy2")
+        sb_default = [n for n in (sb_default if sb_default is not None else SB) if n not in _risky]
+        xr_default = [n for n in (xr_default if xr_default is not None else XRAY) if n not in _risky]
+    if core in ("1", "3"):
+        sb_names = _pick("【sing-box 协议】", list(SB), default=sb_default)
+    if core in ("2", "3"):
+        xr_names = _pick("【xray 协议】", list(XRAY), default=xr_default)
+    if not sb_names and not xr_names:
+        print("没选任何协议，退出。"); return
+    if {"reality-vision", "reality-grpc"} & set(xr_names):
+        # xray 新版 reality 只收带 X25519MLKEM768 的客户端，sing-box 系客户端握手被拒（见 _local_xray_reality），
+        # sing-box 订阅会自动跳过这几条；sing-box 内核开的 reality 所有客户端都能连
+        ui_tip("xray 的 reality-vision / grpc：sing-box App / Hiddify / NekoBox 连不上，给它们用请装在 sing-box 内核")
+
     email = ""   # 证书自动续期、默认占位邮箱即可签发，不再交互问；想指定用命令行 --email
     if not domain:
         # 对齐 mack-a：没域名只给 reality（为什么见 selfsigned_risky）。默认去掉，回 n 照装（装时 warn_selfsigned 再提醒一行）
