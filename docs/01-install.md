@@ -231,8 +231,9 @@ sudo python3 xy-installer.py --sb all --domain a.example.com --nginx
   > （国外 IP 配国内 SNI = IP 与 SNI 极度不匹配，最容易被识别）。
 - **无域名默认只装 reality / hy2**（对齐 mack-a：没域名他只给 reality）：不给域名时，依赖证书的协议
   （vless-vision / trojan / ws 家族 / anytls / xhttp-tls / tuic）只能走**自签证书 + 客户端 `allowInsecure`**——
-  证书冒充借用的大站、却不是那家签的，主动探测握一下手就露馅，是封 IP 的头号特征。安装时会红字列出这几个，问
-  `去掉这几个、只装 reality / hy2？`：**回车 = 去掉**，`n` = 照装。
+  证书冒充借用的大站、却不是那家签的，主动探测握一下手就露馅，是封 IP 的头号特征。安装第一步先问域名：
+  没填的话，选协议前黄字提醒这几个，**回车默认就不带它们**，只装 reality / hy2（只装 xray 时只有 reality）；
+  手动勾或输 `0` 全选才装，选完还有一轮 `去掉这几个？` 确认，回车去掉、`n` 照装。
   hy2 有 salamander 混淆，探测拿不到握手，自签不碍事，留着；tuic 没有混淆，跟 TLS 类一起默认去掉。
   **想要这些协议：补一个域名走 acme 真证书**（`15 域名证书管理` 装好后，安装时回车即用）。
 
