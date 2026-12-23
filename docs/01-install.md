@@ -39,7 +39,7 @@
 > sing-box 的 reality-grpc 已停用（2026-10-23）：随机端口的 grpc 容易被阻断。要 grpc 用 sing-box 的 `grpc-tls`，
 > 或 xray 的 `reality-grpc`（SNI 分流时挂 reality 入口走 443）。已经装了的机器照常跑，「删除协议」里照样能删。
 
-可以只装 sing-box、只装 xray，或两个一起装。**端口/服务/配置都互不冲突**（两核心是独立进程、各绑各的随机端口、各写各的 config）。
+选核心时 `1` 双核一起装（Sing-box+Xray，回车默认）、`2` 只装 Xray、`3` 只装 Sing-box，一路回车就是双核。**端口/服务/配置都互不冲突**（两核心是独立进程、各绑各的随机端口、各写各的 config）。
 
 > **`xhttp-tls`（VLESS + XHTTP + TLS）**：跟 `reality-xhttp` 只差伪装方式——reality 借别人的站，
 > 这个用你自己的域名证书。好处是不依赖借用目标站的存活和可达性，也不受 reality 那套「借用站必须
@@ -58,7 +58,7 @@
 > ⚠ xhttp 是 xray 专属传输：`sing-box` 和 `小火箭` 都不支持，这两种格式的订阅会自动跳过它
 > （跟 `reality-xhttp` 一样），mihomo 订阅和单条分享链接照常可用。
 
-> **交互安装选「两个都装」时回车的默认**（10/29 起）：xray 装全部，只是 `trojan` 不默认（最早被封端口的就是它，要的手动勾）；sing-box 只装 xray 没有的（hy2、tuic、vmess-httpupgrade、anytls、grpc-tls），再加 `reality-vision`——xray 的 reality 只收带 X25519MLKEM768 的客户端，sing-box App / Hiddify / NekoBox 连不上，不留 sing-box 这个，用它们的人就没有 reality 可用。两边的 reality-vision 各借一个大站。想全装输 `0`/`all` 或点编号；只装一个核心时回车照常全装。
+> **交互安装选「1 双核一起装」时回车的默认**（10/29 起）：先选 xray 协议、再选 sing-box 协议。xray 装全部，只是 `trojan` 不默认（最早被封端口的就是它，要的手动勾）；sing-box 只装 xray 没选的（回车默认组合是 hy2、tuic、vmess-httpupgrade、anytls、grpc-tls，xray 那边手动取消的它会补上），再加 `reality-vision`——xray 的 reality 只收带 X25519MLKEM768 的客户端，sing-box App / Hiddify / NekoBox 连不上，不留 sing-box 这个，用它们的人就没有 reality 可用。两边的 reality-vision 各借一个大站。想全装输 `0`/`all` 或点编号；只装一个核心时回车照常全装。
 >
 > 万一你让两核心装了同名协议（`vless-ws`/`vmess-ws`；老机器上还可能有 `trojan`），为避免客户端订阅**重名报错**，会给它们**尾部各加一个小上标区分**：sing-box 那份加 `¹`、xray 那份加 `²`（如 `vless-ws¹` / `vless-ws²`）。只标撞名的这几个，其余不动；上标短，手机上也显示得下。端口/服务/配置本来就互不冲突。
 
