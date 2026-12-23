@@ -15280,31 +15280,37 @@ def install_flow():
         domain = _ci["domain"] if not domain else ("" if domain.lower() == "n" else domain)
     else:
         domain = _ask("\n域名(有则走 acme 真证书, 回车=自签): ")
-    ui_items([(1, "sing-box（默认）", None), (2, "xray", None), (3, "两个都装", None)])
+    # 1 双核放第一、回车默认（仓库主人 2026-12-23）：一路回车就装双核，不用懂核心区别
+    ui_items([(1, "双核一起装（Sing-box+Xray，默认）", None), (2, "Xray", None), (3, "Sing-box", None)])
     core = _ask("选择核心（回车 = 1）: ") or "1"
 
     sb_names, xr_names = [], []
-    # 两个都装时的回车默认（仓库主人 10/29）：xray 装全部、只是 trojan 不默认（最早被封端口的就是它，要的手动勾）；
-    # sing-box 只装 xray 没有的，再加 reality-vision——xray 的 reality 只收带 X25519MLKEM768 的客户端，
+    # 双核时的回车默认（仓库主人 10/29）：xray 装全部、只是 trojan 不默认（最早被封端口的就是它，要的手动勾）；
+    # sing-box 只装 xray 没选的，再加 reality-vision——xray 的 reality 只收带 X25519MLKEM768 的客户端，
     # sing-box App / Hiddify / NekoBox 连不上（见 _local_xray_reality），不留 sing-box 这个，用它们的人就一个 reality 都没有。
+    # 所以双核先问 xray、再问 sing-box（2026-12-23），sing-box 的默认按 xray 实际选完的现算：
+    # xray 那边手动取消的，sing-box 默认补上，一路回车协议不重不漏。
     # 两边的 reality-vision 各借一个大站（见 _xr_sni）。只装一个核心时回车照旧全装；0/all 永远全装。
-    sb_default = [n for n in SB if n not in XRAY or n == "reality-vision"] if core == "3" else None
-    xr_default = [n for n in XRAY if n != "trojan"] if core == "3" else None
+    xr_default = [n for n in XRAY if n != "trojan"] if core == "1" else None
+    _risky = set()
     if not domain:
         # 没域名：回车默认先把只能自签的剔掉（手动勾/0 全选照样能装，选完还有一轮确认兜底）
         # 提醒只列所选核心的（只装 xray 时别混 sing-box 的，也别提 xray 没有的 hy2）
         _risky_list = selfsigned_risky(list(SB) if core in ("1", "3") else [],
-                                       list(XRAY) if core in ("2", "3") else [])
+                                       list(XRAY) if core in ("1", "2") else [])
         _risky = set(_risky_list)
         _keep = "reality / hy2" if core in ("1", "3") else "reality"
         ui_warn(f"没域名：{'、'.join(_risky_list)} 只能自签证书，一被探测就露馅、容易封 IP；"
                 f"下面回车默认不装这几个，只装 {_keep}")
-        sb_default = [n for n in (sb_default if sb_default is not None else SB) if n not in _risky]
         xr_default = [n for n in (xr_default if xr_default is not None else XRAY) if n not in _risky]
-    if core in ("1", "3"):
-        sb_names = _pick("【sing-box 协议】", list(SB), default=sb_default)
-    if core in ("2", "3"):
+    if core in ("1", "2"):
         xr_names = _pick("【xray 协议】", list(XRAY), default=xr_default)
+    if core in ("1", "3"):
+        sb_default = ([n for n in SB if n not in xr_names or n == "reality-vision"]
+                      if core == "1" else None)
+        if not domain:
+            sb_default = [n for n in (sb_default if sb_default is not None else SB) if n not in _risky]
+        sb_names = _pick("【sing-box 协议】", list(SB), default=sb_default)
     if not sb_names and not xr_names:
         print("没选任何协议，退出。"); return
     if {"reality-vision", "reality-grpc"} & set(xr_names):

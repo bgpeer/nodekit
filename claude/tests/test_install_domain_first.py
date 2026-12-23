@@ -33,18 +33,20 @@ def run(answers):
     sb = next((v for k, v in seen.items() if "sing-box" in k), "无")
     return prompts, sb, buf.getvalue()
 
-prompts, sb, out = run(["", "1"])          # 没域名 + sing-box
+prompts, sb, out = run(["", "3"])          # 没域名 + sing-box（选核心 3）
 check(f"第一问是域名、第二问是选核心（{prompts[:2]}）",
       "域名" in prompts[0] and "选择核心" in prompts[1])
 risky = set(m.selfsigned_risky(list(m.SB), list(m.XRAY)))
 check(f"没域名：sing-box 回车默认不带自签协议（{sb}）",
       sb is not None and not (set(sb) & risky) and "hy2" in sb)
 
-prompts, sb, out = run(["example.com", "1"])
+prompts, sb, out = run(["example.com", "3"])
 check(f"有域名：sing-box 回车照旧全装（{sb}）", sb is None)
 
-_, _, out = run(["", "1"])
+_, _, out = run(["", "3"])
 check("只装 sing-box：提醒不混 xray 的 xhttp-tls / trojan", "xhttp-tls" not in out and "trojan" not in out)
+_, _, out = run(["", "1"])
+check("双核：提醒两边的自签协议都列", "xhttp-tls" in out and "vmess-httpupgrade" in out)
 _, _, out = run(["", "2"])
 check("只装 xray：提醒不混 sing-box 的、也不提 hy2",
       "vmess-httpupgrade" not in out and "tuic" not in out and "hy2" not in out and "只装 reality" in out)
