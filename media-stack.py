@@ -102,7 +102,7 @@ def bj_fmt(fmt, ts=None):
 
 # 版本号：改了代码就 +1，让「8 更新」能显示 vX → vY。
 # 仓库主人定的规矩：只动最后一位，1.5.0 一路加到 1.5.999，前两位不要自己动。
-SCRIPT_VERSION = "1.5.435"
+SCRIPT_VERSION = "1.5.436"
 _T_LOAD = time.monotonic()      # 开播计时用：脚本从这儿开始加载（见 do_heal_gate）
 
 # 本脚本在仓库里的地址，「更新」时用它把自己换成最新版
@@ -619,6 +619,24 @@ def acme_has_cf_creds():
         except OSError:
             continue
     return False
+
+
+def ask_cf_token(domain):
+    """填完域名下一步就拿 Token，步骤写全。已有存档凭据也问一句：
+    2026-12-25 真机，存的 Token 只选了别的区域，静默复用签发 invalid
+    domain，用户连填 Token 的口子都找不到。回车=复用，粘新的=换掉。"""
+    root = ".".join(domain.split(".")[-2:]) if domain else "你的域名"
+    print()
+    print("  签泛域名证书需要一个 Cloudflare API Token，照下面拿（只用这一次，之后 acme.sh 自己记住）：")
+    print("    1. 打开 dash.cloudflare.com 登录，右上角头像 → 我的个人资料 → API 令牌")
+    print("    2. 创建令牌 → 用模板「编辑区域 DNS」")
+    print(f"    3. 区域资源：选「所有区域」最省事；选「特定区域」就必须选上 {root}（选错/没选会报 invalid domain）")
+    print("    4. 权限要有：区域→DNS→编辑、区域→区域→读取（模板自带，别删）")
+    print("    5. 继续 → 创建令牌，复制那串 Token 粘到下面")
+    if acme_has_cf_creds():
+        print("  （acme.sh 里已存着一个旧 Token：确认它管得着这个域名就直接回车复用，拿不准就粘新的换掉）")
+        return ask("Cloudflare API Token（回车=复用已存的）", "")
+    return ask("Cloudflare API Token", "")
 
 
 # ============================================================================ .env 读写
@@ -2045,16 +2063,26 @@ def issue_cert(domain, crt, key, cf_token):
     if r.returncode == 0:
         ok("证书签发成功")
     else:
-        warn("签发未成功（可能证书已存在，或 Token 权限不足），继续尝试安装。")
+        # 原始报错别吞：invalid domain = Token 管不着这个区域，屏上要看得见
+        warn("签发未成功，acme.sh 原始报错（最后几行）：")
+        for line in ((r.stdout or "") + (r.stderr or "")).strip().splitlines()[-6:]:
+            print("    " + line)
+        warn("若是 invalid domain：Token 的区域范围没选上这个域名，换 Token 重跑安装。继续尝试安装已有证书…")
 
     r = subprocess.run(
         f"{acme} --install-cert --ecc -d '*.{domain}' "
         f"--fullchain-file {crt} --key-file {key} --reloadcmd 'nginx -s reload'",
         shell=True, text=True, capture_output=True, env=env, timeout=300)
-    if r.returncode == 0 and os.path.exists(crt) and os.path.exists(key):
+    def _pem_ok(p, mark):
+        try:
+            with open(p) as f:
+                return mark in f.read()
+        except OSError:
+            return False
+    if r.returncode == 0 and _pem_ok(crt, "BEGIN CERTIFICATE") and _pem_ok(key, "PRIVATE KEY"):
         ok(f"证书已装到 {crt}（到期自动续，续完自动 reload nginx）")
         return True
-    err("证书安装失败。")
+    err("证书安装失败（文件不是有效证书，不写 nginx 配置）。")
     return False
 
 
@@ -15051,17 +15079,10 @@ def main():
         write_nginx = q_yn("要自动配好 nginx 反代和证书吗（只新增 conf.d 文件）？", True)
 
         if write_nginx:
-            if acme_has_cf_creds():
-                ok("acme.sh 里已有 Cloudflare 凭据，直接复用，不用再建 Token")
-            else:
-                print()
-                print("  签证书需要一个 Cloudflare API Token（只用这一次，之后 acme.sh 自己记住）：")
-                print("    CF 后台 → 我的个人资料 → API 令牌 → 创建令牌 → 「编辑区域 DNS」模板")
-                print("    权限要有：区域→DNS→编辑、区域→区域→读取（少了第二条会失败）")
-                cf_token = ask("Cloudflare API Token（可留空则手填已有证书路径）", "")
-                if not cf_token:
-                    cfg["crt"] = ask("证书 fullchain 路径", cfg["crt"])
-                    cfg["key"] = ask("证书私钥路径", cfg["key"])
+            cf_token = ask_cf_token(cfg["domain"])
+            if not cf_token and not acme_has_cf_creds():
+                cfg["crt"] = ask("证书 fullchain 路径", cfg["crt"])
+                cfg["key"] = ask("证书私钥路径", cfg["key"])
             if simple:
                 print(f"\n{YELLOW}{BOLD}▸ 网页入口账号{RST}{DIM}（打开首页 home.域名 时弹的那道密码）{RST}")
             else:
@@ -15209,11 +15230,18 @@ DOMAIN={cfg['domain']}
     # ---- nginx + 证书 ----
     if cfg["has_domain"] and write_nginx:
         hr()
+        cert_ok = False
         if cf_token or acme_has_cf_creds():
             info(f"签发 *.{cfg['domain']} 泛域名证书...")
-            issue_cert(cfg["domain"], cfg["crt"], cfg["key"], cf_token)
-        if not (os.path.exists(cfg["crt"]) and os.path.exists(cfg["key"])):
-            err(f"证书文件不存在（{cfg['crt']}），跳过 nginx 配置生成。")
+            cert_ok = issue_cert(cfg["domain"], cfg["crt"], cfg["key"], cf_token)
+        else:
+            try:
+                cert_ok = ("BEGIN CERTIFICATE" in open(cfg["crt"]).read()
+                           and "PRIVATE KEY" in open(cfg["key"]).read())
+            except OSError:
+                cert_ok = False
+        if not cert_ok:
+            err(f"没有有效证书（{cfg['crt']}），跳过 nginx 配置生成。")
         else:
             if cfg["basic_auth"] and not write_htpasswd(cfg["ba_user"], cfg["ba_pass"]):
                 warn("生成密码文件失败（没有 openssl？），跳过统一密码。")
@@ -27843,15 +27871,10 @@ def emby_domain_menu():
         tip(f"Cloudflare 里加 *.{new} 指向 {ip}（灰云），等生效再来")
         print("没有改动。")
         return
-    cf_token = ""
-    if not acme_has_cf_creds():
-        print("  签证书需要一个 Cloudflare API Token（只用这一次，之后 acme.sh 自己记住）：")
-        print("    CF 后台 → 我的个人资料 → API 令牌 → 创建令牌 → 「编辑区域 DNS」模板")
-        print("    权限要有：区域→DNS→编辑、区域→区域→读取（少了第二条会失败）")
-        cf_token = ask("Cloudflare API Token（回车取消）", "")
-        if not cf_token:
-            print("没有改动。")
-            return
+    cf_token = ask_cf_token(new)
+    if not cf_token and not acme_has_cf_creds():
+        print("没有改动。")
+        return
     key = read_emby_api_key(d)
     if key and someone_playing(key):
         tip("有人在看片：换域名要重启 MediaWarp，正在播的会断")
