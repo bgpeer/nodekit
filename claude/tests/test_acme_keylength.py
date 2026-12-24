@@ -93,7 +93,8 @@ MRUNS = []
 def fake_run_m(cmd, *a, **kw):
     MRUNS.append(cmd)
     if "install-cert" in cmd:
-        open(f"{tmp}/emby.crt", "w").write("c"); open(f"{tmp}/emby.key", "w").write("k")
+        open(f"{tmp}/emby.crt", "w").write("-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n")
+        open(f"{tmp}/emby.key", "w").write("-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----\n")
     return types.SimpleNamespace(returncode=0, stdout="", stderr="")
 m.subprocess.run = fake_run_m
 with quiet():
