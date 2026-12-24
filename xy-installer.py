@@ -7195,7 +7195,9 @@ def _write_core_cfg(name, binpath, path, cfg):
        以前是 json.dump 直接往正式文件写、再 core_check，校验不过时旧配置
        已经没了（run() 里 sing-box 就是这么丢的）。"""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".new"
+    # 临时名必须以 .json 结尾：xray 按扩展名推断配置格式，config.json.new
+    # 会报 Failed to get format（2026-12-24 真机全新安装栽在这）。
+    tmp = path[:-5] + ".new.json" if path.endswith(".json") else path + ".new.json"
     with open(tmp, "w") as f:
         json.dump(cfg, f, indent=2)
     ok, msg = core_check(binpath, tmp)
