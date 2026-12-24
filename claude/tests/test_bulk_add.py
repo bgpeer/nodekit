@@ -59,8 +59,9 @@ print("三、strm_finish")
 src = open(SRC, encoding="utf-8").read()
 fs = src[src.index("def strm_finish"):]; fs = fs[:fs.index("\ndef ", 1)]
 check("超过 300 条走 emby_notify_bulk、排在 emby_notify_changes 前面",
-      "if len(diff) > EMBY_TARGETED_MAX:" in fs and fs.index("emby_notify_bulk(") < fs.index("emby_notify_changes(key, diff, nudge=True)")
-      < fs.index("emby_scan_wait("))
+      "if len(diff) > EMBY_TARGETED_MAX:" in fs and fs.index("emby_notify_bulk(") < fs.index("emby_notify_changes(key, diff, nudge=True)"))
+check("批量后只有第一次生成（snap0 空）才等全库扫描",
+      "if not snap0:" in fs and fs.index("if not snap0:") < fs.index("emby_scan_wait(") < fs.index("emby_notify_changes(key, diff, nudge=True)"))
 nc = src[src.index("def emby_notify_changes"):]; nc = nc[:nc.index("\ndef ", 1)]
 check("每小时那条用的 emby_notify_changes 没动（还是超过 300 就不接）", "len(changes) > EMBY_TARGETED_MAX" in nc
       and "emby_notify_bulk" not in nc)
