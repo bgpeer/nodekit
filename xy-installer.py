@@ -631,6 +631,23 @@ def _wildcard_wanted():
         pass
     return False, ""
 
+def _acme_issue(issue):
+    """跑 acme.sh --issue，失败自动重试一次。
+    2026-12-24 真机：域名验证 Success、订单已 finalize，下载证书那一下
+    Signing failed，整装回滚；原样重装就成功——瞬时抖动不该让人重装一遍。"""
+    r = subprocess.run(issue, shell=True, text=True, capture_output=True)
+    out = ((r.stdout or "") + (r.stderr or "")).strip()
+    skipped = any(s in out for s in
+                  ("Domains not changed", "Skipping", "Next renewal time", "Cert success"))
+    if r.returncode and not skipped:
+        print("  acme 签发失败，5 秒后自动重试一次…")
+        time.sleep(5)
+        r = subprocess.run(issue, shell=True, text=True, capture_output=True)
+        out = ((r.stdout or "") + (r.stderr or "")).strip()
+        skipped = any(s in out for s in
+                      ("Domains not changed", "Skipping", "Next renewal time", "Cert success"))
+    return r, out, skipped
+
 def ensure_acme():
     """给了 --domain 就用 acme.sh standalone 签真证书；否则回落自签。"""
     if not G["domain"]:
@@ -689,10 +706,7 @@ def ensure_acme():
             fw_allow({(80, "tcp")})                  # HTTP-01 要从外面连 80：开着防火墙先放行（mack-a 同做法）
         # acme.sh 在证书仍有效时会以退出码 2 “跳过续期”，这不是错误；
         # 只要最终能 install-cert 导出证书就算成功，否则才把真实报错抛出来。
-        r = subprocess.run(issue, shell=True, text=True, capture_output=True)
-        out = ((r.stdout or "") + (r.stderr or "")).strip()
-        skipped = any(s in out for s in
-                      ("Domains not changed", "Skipping", "Next renewal time", "Cert success"))
+        r, out, skipped = _acme_issue(issue)
         if r.returncode and not skipped:
             raise RuntimeError("acme 签发失败(检查域名解析是否指向本机、80 端口是否可达):\n" + out)
         os.makedirs(os.path.dirname(ACME_CRT), exist_ok=True)
