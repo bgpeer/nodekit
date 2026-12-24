@@ -15331,8 +15331,9 @@ def install_flow():
                     print("去掉后没剩协议，退出。没域名请选 reality-vision / reality-grpc / reality-xhttp / hy2。"); return
     nginx = ""
     if domain:
-        nginx = "1" if (_ask("用 nginx 前置(443伪装站+webroot证书, ws类藏443)? [y/N]: ")
-                        .lower() in ("y", "yes")) else ""
+        # 默认开（仓库主人 2026-12-24：「大家装的时候都是一路回车的」），跟后面两问对齐
+        nginx = "" if _ask("用 nginx 前置(443伪装站+webroot证书, ws类藏443)? [Y/n]: ") \
+            .lower() in ("n", "no") else "1"
     # reality 伪装域名：两个核心都选了 reality 就各问一个、不许重复（仓库主人 10/22：sni-split 下 nginx 按伪装域名
     # 分流，xray 的 reality-vision 也挂 443 后面，同一个域名分不出该给谁）。回车随机挑（不同机器各不同，不扎堆）；
     # 随机挑的探不过，装的时候自己换一个（见 _sni_precheck_one）。没选 reality 也问第一个：无域名时 ws/trojan 拿它当伪装 Host。
