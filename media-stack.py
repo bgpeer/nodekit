@@ -102,7 +102,7 @@ def bj_fmt(fmt, ts=None):
 
 # 版本号：改了代码就 +1，让「8 更新」能显示 vX → vY。
 # 仓库主人定的规矩：只动最后一位，1.5.0 一路加到 1.5.999，前两位不要自己动。
-SCRIPT_VERSION = "1.5.436"
+SCRIPT_VERSION = "1.5.437"
 _T_LOAD = time.monotonic()      # 开播计时用：脚本从这儿开始加载（见 do_heal_gate）
 
 # 本脚本在仓库里的地址，「更新」时用它把自己换成最新版
@@ -21259,6 +21259,14 @@ def strm_finish(d, only, snap0):
             # 这么快吗」。以前这里退回「扫描整个媒体库」—— 慢，还把别的片的音视频轨冲掉（每晚掉轨道就是它）。
             emby_notify_bulk(key, sorted(snap1 - snap0), sorted(snap0 - snap1), snap0)
             scan_mark_shift(d, len(snap1 - snap0) - len(snap0 - snap1))
+            if not snap0:
+                # 【第一次生成：等 Emby 扫完再往下对齐】真机 2026-12-25 新机首装：
+                # 批量通知不等扫描，紧接着的 align_library 在 Emby 还没建条目时就跑了，
+                # 剧集编号那步处理 0 个，详情页「共0季」没播放列表；第二次生成才出来。
+                # snap0 空 = 本地原来一个 strm 都没有（首装/首生成），这时全库扫描
+                # 没有音视频轨可掉，等它扫完再对齐。老装机增量生成不走这里。
+                info("第一次生成：等 Emby 把新库扫完再对齐（剧集编号要等条目建好）...")
+                emby_scan_wait(key, timeout=900, label="扫描媒体库", force=True)
         elif emby_notify_changes(key, diff, nudge=True):
             scan_mark_shift(d, len(snap1 - snap0) - len(snap0 - snap1))
         else:
