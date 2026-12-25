@@ -212,9 +212,10 @@ sudo python3 xy-installer.py --sb all --domain a.example.com --nginx
 常用参数：`--sb` / `--xray`（协议，逗号分隔或 `all`）、`--domain`、`--email`、
 `--sni`（reality 借用目标站，**不填=从内置大厂池随机挑一个**，避免所有人挤在同一个 SNI）、
 `--sni-xr`（两个核心都装 reality 时 xray 用的那个，不填=随机挑一个跟 `--sni` 不一样的；填成一样直接报错）、`--prefix`（节点名前缀）、
-`--hy2-ports`（hy2 端口跳跃范围，默认 `30000-31000`；填 `off` 关闭跳跃、走单端口；命令行填也一样会校验格式、查 UDP 冲突，撞上直接报错退出）、`--nginx`、
-`--no-reality-443`（默认会把主力 reality 绑 443 抗封端口，加此参数则不绑）、`--sni-split`（SNI 分流，见下）、`--smux`（ws 类多路复用）、
-`--yes`（检测到 mack-a 等现有安装直接接管）。
+`--hy2-ports`（hy2 端口跳跃范围，默认 `30000-31000`；填 `off` 关闭跳跃、走单端口；命令行填也一样会校验格式、查 UDP 冲突，撞上直接报错退出）、
+443 参数（见下「443 方案」）：`--nginx`（nginx 前置，单独给就生效）、`--reality-443`（reality 直绑 443，
+不给 443 参数时也是这个默认）、`--no-reality-443`（不直绑；单独给 = 443 都不用，配 `--nginx` = 只开前置）、
+`--sni-split`（SNI 分流，见下）、`--smux`（ws 类多路复用）、`--yes`（检测到 mack-a 等现有安装直接接管）。
 
 ## 伪装 / 加密建议
 
@@ -300,11 +301,34 @@ sudo python3 xy-installer.py --sb all --domain a.example.com --nginx
 
 你也可以直接把自己的真站内容放进 `/var/www/bgpeer/`，伪装效果更好；**你自己放的内容，脚本一律不碰**。
 
-### reality 绑 443（抗 GFW 封端口，默认开启）
+### 443 方案（向导只问一问，命令行一套 flag）
+
+443/TCP 只能一个程序直占：nginx 前置和 reality 直绑不能同时直占，reality 与网站/ws
+**同时进 443 只有 SNI 分流一条路**。所以交互安装只问一问「443 方案」，回车 = 推荐，
+只列当前选的协议适用的选项：
+
+| 情况 | 回车默认 | 还能选 |
+|---|---|---|
+| 有域名 + sing-box 选了 `reality-vision` | SNI 分流（reality+网站/ws 全进 443） | nginx 前置 / reality 直绑 / 都不用 |
+| 有域名、不能分流、选了 ws 类 | nginx 前置（ws 藏 443，保 ws 不被限速） | reality 直绑（选了 reality 时）/ 都不用 |
+| 有域名、不能分流、无 ws 类、有 reality | reality 直绑 443 | nginx 前置（伪装站）/ 都不用 |
+| 有域名、无 ws 类、无 reality | nginx 前置（伪装站进 443） | 都不用 |
+| 没域名、有 reality | reality 直绑 443（没域名做不了前置/分流） | 都不用 |
+| 没域名、无 reality | 不问，443 不用 | — |
+
+选了「偷自己」（伪装域名填自己的域名）离不开 SNI 分流，会强制改成分流并在屏上说明。
+
+命令行同一套语义：不给 443 参数 = reality 直绑（旧默认不变）；`--nginx` 单独给 = 只开
+前置、真的生效；`--sni-split` = 分流；`--no-reality-443` 单独给 = 443 都不用。
+`--nginx` 与 `--reality-443` 同时给又不加 `--sni-split` 是冲突，`--nginx` / `--sni-split`
+缺域名、`--sni-split` 时 sing-box 没选 `reality-vision`，都会在动任何东西之前直接报错退出，
+不会装完才发现某个参数被静默忽略。
+
+### reality 绑 443（抗 GFW 封端口）
 
 xray 内核会警告 `REALITY: Listening on non-443 ports may get your IP blocked by the GFW`——
-reality 跑在非 443 高端口，从国内长期用有被封 IP 的风险。为此脚本**默认把主力 reality
-协议绑到 443**（优先 sing-box `reality-vision`）：
+reality 跑在非 443 高端口，从国内长期用有被封 IP 的风险。443 方案选了 reality 直绑时，
+脚本把主力 reality 协议绑到 443（优先 sing-box `reality-vision`）：
 
 - 主动探测打你的 443 → sing-box 把握手转发到**借用的真站**（如 www.cisco.com），
   看到的是真站证书，和真访问该站无法区分——比任何本地伪装站都强。
@@ -314,7 +338,7 @@ reality 跑在非 443 高端口，从国内长期用有被封 IP 的风险。为
 （续期不会因此中断），ws 家族不再藏 443、改走各自端口的真证书；443 的"网站伪装"
 由 reality 借用的真站接管。其余协议（trojan/anytls/vless-vision 等）留在随机端口作备用；tuic 有域名时走 UDP 443（reality 只占 TCP 443，不冲突）。
 
-加 `--no-reality-443` 可关闭此行为（reality 回到随机端口、保留 nginx 443 前置）。
+命令行加 `--no-reality-443` 可关闭直绑（reality 回到随机端口）；想保留 nginx 443 前置直接给 `--nginx` 就行，不用再叠 `--no-reality-443`。
 
 ### SNI 分流（`--sni-split`，最强抗封锁，需域名 + reality-vision）
 
@@ -327,8 +351,9 @@ reality 跑在非 443 高端口，从国内长期用有被封 IP 的风险。为
 - 证书续期继续走 nginx `:80` webroot，不受影响。
 
 安全兜底：改 `nginx.conf` **前先做 preflight**（装 `libnginx-mod-stream`，用测试配置跑 `nginx -t`），
-探测不过就**自动退回 reality-443 直连**；正式写入若 `nginx -t` 不过则**整体回滚**并还原
-`nginx.conf`，绝不把现有能用的 443 改坏。交互安装选了域名 + reality-vision 时会询问是否启用。
+探测不过就**自动退回 reality-443 直连**（选了 ws 类会醒目警告 ws 改走自己端口、可能被限速）；
+正式写入若 `nginx -t` 不过则**整体回滚**并还原 `nginx.conf`，绝不把现有能用的 443 改坏。
+交互安装在「443 方案」一问里选（有域名 + sing-box reality-vision 时回车默认就是分流）。
 
 **两个核心各一个伪装域名**：nginx stream 只能按 SNI 分流，同一个伪装域名分不出该给谁。所以两个核心都装 reality 时，
 安装会问两次（先 sing-box、再 xray，回车都是随机挑），第二个跟第一个重复会红字让你重填。只装一个核心的 reality 就只问一次。

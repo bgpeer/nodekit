@@ -80,6 +80,8 @@ buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     x._sni_precheck_one("sni")
 check("装前预检：偷自己不去探（网站装好才有）", "偷自己" in buf.getvalue())
-check("安装向导：偷自己直接走 443 分流、不再问", "if steal_self:\n        split = \"1\"" in src)
+check("安装向导：偷自己强制 443 分流并屏上说明（443 一问选了别的也盖过）",
+      "if steal_self:" in src and 'scheme = "split"' in src
+      and "偷自己离不开 SNI 分流，443 方案改为 SNI分流" in src)
 check("分流装不上：伪装域名换回大厂、说一行", "偷自己做不了，reality 伪装域名改成" in src)
 print("ALL PASS" if not bad else f"{bad} 项没过"); sys.exit(1 if bad else 0)

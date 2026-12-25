@@ -3318,6 +3318,121 @@ def pick_reality_443(sb_names, xr_names):
             return n, "xray"
     return "", ""
 
+# ── 443 方案：向导只问一问、CLI flag 一套语义（仓库主人 2026-12-25：「那要改的话要改完美」）──
+# 以前 nginx 前置 / SNI 分流 / reality 绑 443 三问连着回车默认开，后面一问把前面
+# 答应的顶掉：不能分流的机器（只装 xray、sing-box 没选 reality-vision、分流答 n）
+# 一路回车，nginx 前置被 reality 直绑关掉，ws 改走自己端口被运营商限速；CLI 单独
+# --nginx 也被默认开的 reality443 顶掉、等于白加。443/TCP 只能一个程序直占，
+# reality 与网站/ws 同时进 443 只有 SNI 分流一条路，所以本来就该是一道选择题。
+def _443_options(domain, sb_names, xr_names):
+    """向导「443 方案」的选项 [(方案, 文案), …]，第一项 = 回车默认（推荐）；
+       空列表 = 不用问（没域名又没 reality，443 没人用）。只列当前分支适用的，
+       文案不提这个分支没有的协议。"""
+    has_ws = proto_flag("ws_front", sb_names, xr_names)
+    has_reality = bool(pick_reality_443(sb_names, xr_names)[0])
+    if domain and SNI_SPLIT_BACKEND in sb_names:      # 能分流：两个都要，默认分流
+        site = "网站/ws" if has_ws else "网站"
+        front = "ws类进443" if has_ws else "网站进443"
+        direct = "（ws类走自己端口）" if has_ws else ""
+        return [("split", f"SNI分流（reality+{site} 全进443，最强）"),
+                ("nginx", f"nginx前置（{front}，reality走自己端口）"),
+                ("reality443", f"reality直绑443{direct}"),
+                ("none", "都不用（各走自己端口）")]
+    if domain and has_ws:                             # 不能分流但有 ws：前置默认，保 ws 不被限速
+        opts = [("nginx", "nginx前置（ws类进443，保ws不被限速"
+                          + ("，reality走自己端口）" if has_reality else "）"))]
+        if has_reality:
+            opts.append(("reality443", "reality直绑443（ws类走自己端口）"))
+        return opts + [("none", "都不用（各走自己端口）")]
+    if domain and has_reality:                        # 不能分流、无 ws：同旧回车到底，reality 直绑
+        return [("reality443", "reality直绑443（抗封锁）"),
+                ("nginx", "nginx前置（伪装站进443，reality走自己端口）"),
+                ("none", "都不用（各走自己端口）")]
+    if domain:                                        # 无 ws 无 reality：伪装站还能进 443
+        return [("nginx", "nginx前置（伪装站进443）"),
+                ("none", "都不用（各走自己端口）")]
+    if has_reality:                                   # 没域名：前置/分流都做不了
+        return [("reality443", "reality直绑443（抗封锁；没域名做不了前置/分流）"),
+                ("none", "都不用（各走自己端口）")]
+    return []
+
+def _443_apply(scheme, domain):
+    """方案 → (G["nginx"], G["reality443"], G["sni_split"])。
+       reality 直绑且有域名时 nginx 留着（:80 webroot 续期 + 伪装站文件），
+       只是不再前置 ws（_nginx_front 看 reality443）；都不用则 nginx 不装。"""
+    return {"split": ("1", "", "1"),
+            "nginx": ("1", "", ""),
+            "reality443": ("1" if domain else "", "1", ""),
+            "none": ("", "", "")}[scheme]
+
+def _443_summary(scheme, domain, sb_names, xr_names):
+    """汇总屏「443方案」一行，每个分支都报，不再只在 else 里报前置是/否。"""
+    has_ws = proto_flag("ws_front", sb_names, xr_names)
+    if scheme == "split":
+        site = "网站/ws" if has_ws else "网站"
+        return f"SNI分流（reality+{site} 全在 443，nginx stream 分流；最强抗封锁）"
+    if scheme == "nginx":
+        return "nginx前置（ws类走443）" if has_ws else "nginx前置（伪装站走443）"
+    if scheme == "reality443":
+        proto = pick_reality_443(sb_names, xr_names)[0]
+        tail = "；ws类走自己端口" if has_ws else ""
+        keep = "；nginx 仅 :80 续期" if domain else ""
+        return f"reality直绑443（{proto}{keep}{tail}）"
+    return "都不用（各走自己端口）"
+
+def _ask_443_scheme(domain, sb_names, xr_names):
+    """问一问 443 方案 → 方案名；不用问的分支直接回 "none"。回车 = 1 = 推荐，
+       非法输入红字重问（不许靠乱敲蒙混成某个方案）。"""
+    opts = _443_options(domain, sb_names, xr_names)
+    if not opts:
+        return "none"
+    print("\n  443 方案:")
+    ui_items([(i + 1, label + ("（默认）" if i == 0 else ""), None)
+              for i, (_, label) in enumerate(opts)])
+    while True:
+        ans = _ask("选择 443 方案（回车 = 1）: ").strip() or "1"
+        if ans.isdigit() and 1 <= int(ans) <= len(opts):
+            return opts[int(ans) - 1][0]
+        print(_hl("1;31", f"  ✗ 没有 {ans} 这一项，填 1-{len(opts)} 或直接回车"))
+
+def _cli_443(nginx=False, reality443=False, no_reality443=False, sni_split=False,
+             domain="", sb_names=(), xr_names=()):
+    """CLI 的 443 flag 组合 → (nginx, reality443, sni_split)，冲突/缺前提抛 ValueError。
+
+       无 flag 保持旧行为（reality443 默认开、前置关，老脚本不变）；--nginx 单独
+       必须真的生效（以前被默认开的 reality443 顶掉）；--nginx 与 --reality-443
+       同时给又不分流是真冲突，当场报错，不许进 run() 静默忽略一个。"""
+    if reality443 and no_reality443:
+        raise ValueError("--reality-443 与 --no-reality-443 不能同时给，二选一")
+    if nginx and reality443 and not sni_split:
+        raise ValueError("--nginx 与 --reality-443 不能同时直占 443：二选一，"
+                         "或加 --sni-split 让 reality 与网站/ws 同时进 443")
+    if nginx and not domain:
+        raise ValueError("--nginx 需要域名：加 --domain 域名（没域名做不了 nginx 前置）")
+    if sni_split and not domain:
+        raise ValueError("--sni-split 需要域名：加 --domain 域名")
+    if sni_split and SNI_SPLIT_BACKEND not in sb_names:
+        raise ValueError(f"--sni-split 需要 sing-box 选 {SNI_SPLIT_BACKEND}"
+                         f"（--sb 里加上 {SNI_SPLIT_BACKEND}，它才是分流后面的 reality）")
+    if reality443 and not pick_reality_443(sb_names, xr_names)[0]:
+        raise ValueError("--reality-443 没选 reality 协议：--sb / --xray 里先选一个 reality，"
+                         "或去掉 --reality-443")
+    if sni_split:
+        return ("1", "", "1")          # 分流自带 nginx（:80 webroot + stream 443）
+    if nginx:
+        return ("1", "", "")           # 前置真的生效：reality443 必须关
+    if no_reality443:
+        return ("", "", "")
+    return ("", "1", "")               # 无 flag / --reality-443：旧默认，reality 直绑
+
+def _cli_proto_names(raw, table):
+    """命令行 --sb/--xray 的原始串 → 协议名列表（all 展开、老别名归一）。
+       校验阶段就要用（--sni-split 的前提），不能等主流程解析完才发现。"""
+    raw = (raw or "").strip()
+    if raw == "all":
+        return list(table)
+    return [_PROTO_ALIASES.get(x.strip(), x.strip()) for x in raw.split(",") if x.strip()]
+
 def _tag(prefix, name):
     """节点名 = 前缀 + 分隔点 + 协议名（没设前缀就只有协议名）。
 
@@ -7331,6 +7446,10 @@ def _run_install(sb_names, xr_names):
             G["sni_split"] = ""
         elif not sni_split_preflight():
             G["sni_split"] = ""; G["reality443"] = "1"    # 退回 reality-443 直连
+            if proto_flag("ws_front", sb_names, xr_names):
+                # 退回直绑的代价要说清：ws 类不再藏 443，自己端口的 TLS 长连接
+                # 可能被运营商限速（2026-12-24 真机就是这么慢的）。
+                ui_warn("443 分流装不上，退回 reality 直绑 443：ws 类改走自己端口，可能被运营商限速")
             for k in ("sni", "sni_xr"):                   # 偷自己离不开分流：换回大站
                 if _sni_is_self(G.get(k)):
                     G[k] = secrets.choice([x for x in REALITY_SNI_POOL if x not in (G.get("sni"), G.get("sni_xr"))])
@@ -15345,11 +15464,10 @@ def install_flow():
                 xr_names = [n for n in xr_names if n not in drop]
                 if not sb_names and not xr_names:
                     print("去掉后没剩协议，退出。没域名请选 reality-vision / reality-grpc / reality-xhttp / hy2。"); return
-    nginx = ""
-    if domain:
-        # 默认开（仓库主人 2026-12-24：「大家装的时候都是一路回车的」），跟后面两问对齐
-        nginx = "" if _ask("用 nginx 前置(443伪装站+webroot证书, ws类藏443)? [Y/n]: ") \
-            .lower() in ("n", "no") else "1"
+    # 443 只问一问（仓库主人 2026-12-25：「那要改的话要改完美」）：以前前置/分流/
+    # reality 直绑三问连着回车默认开，后面一问把前面答应的顶掉。回车 = 推荐方案，
+    # 一路回车的人不会再被顶掉（见 _443_options 的状态矩阵）。
+    scheme = _ask_443_scheme(domain, sb_names, xr_names)
     # reality 伪装域名：两个核心都选了 reality 就各问一个、不许重复（仓库主人 10/22：sni-split 下 nginx 按伪装域名
     # 分流，xray 的 reality-vision 也挂 443 后面，同一个域名分不出该给谁）。回车随机挑（不同机器各不同，不扎堆）；
     # 随机挑的探不过，装的时候自己换一个（见 _sni_precheck_one）。没选 reality 也问第一个：无域名时 ws/trojan 拿它当伪装 Host。
@@ -15364,40 +15482,31 @@ def install_flow():
         sni_xr, xr_auto = ask_reality_sni("xray 的 reality 伪装域名", avoid=sni, own=own)
         G["sni_xr_auto"] = "1" if xr_auto else ""
     steal_self = bool(own) and own in (sni, sni_xr)
+    if steal_self:
+        # 偷自己离不开 443 分流（非 reality 的连接要转给本机网站）：选了偷自己就
+        # 强制分流，盖过刚才的 443 方案选择，屏上一行说清，不许悄悄改。
+        if scheme != "split":
+            scheme = "split"
+            print("  偷自己离不开 SNI 分流，443 方案改为 SNI分流。")
+        else:
+            print("  偷自己走 SNI 分流。")
     G["sni_xr"] = sni_xr
     prefix = _ask_free("节点名称前缀（如 🇺🇸/🇯🇵/家宽，回车=无前缀）：")
     # 各协议自己的设置（hy2 跳跃范围、ws 的 smux …）交给注册表的 asks 去问：
     # 它们写进 G，所以得先把已经问到的填进 G，再 run_asks，最后读回来。
+    # 443 三个开关一起填好，asks 读到的是最终方案，不会再有后面一问来顶掉。
     G["domain"], G["email"], G["sni"], G["prefix"] = domain, email, sni, prefix
-    G["nginx"], G["hy2_ports"], G["smux"] = nginx, "", ""
+    G["nginx"], G["reality443"], G["sni_split"] = _443_apply(scheme, domain)
+    G["hy2_ports"], G["smux"] = "", ""
     run_asks("install", sb_names, xr_names)
     hy2p, smux = G["hy2_ports"], G["smux"]
-    # 抗 GFW 封端口，两档（都让 reality 上 443）：
-    #  sni-split（最强，需域名+reality-vision）：nginx SNI 分流，reality+网站/ws 全在 443；
-    #  reality-443 直连（次之）：主力 reality 独占 443，nginx 仅留 :80 续期。
-    r443 = ""; split = ""
-    if steal_self:
-        split = "1"                                  # 偷自己离不开 443 分流（非 reality 的连接要转给本机网站），不再问
-    elif domain and SNI_SPLIT_BACKEND in sb_names:
-        ans = _ask("用 nginx SNI 分流把 reality+网站全放到 443?(最强抗封锁, 会装 stream 模块) [Y/n]: ")
-        split = "" if ans.lower() in ("n", "no") else "1"
-    if not split and pick_reality_443(sb_names, xr_names)[0]:
-        ans = _ask("把主力 reality 绑到 443 抗封锁?(推荐；会关闭 nginx 前置) [Y/n]: ")
-        r443 = "" if ans.lower() in ("n", "no") else "1"
-    G["reality443"], G["sni_split"] = r443, split
 
-    reality443_proto = pick_reality_443(sb_names, xr_names)[0] if r443 else ""
     print("\n" + "-" * 60)
     if sb_names: print("  sing-box:", ", ".join(sb_names))
     if xr_names: print("  xray:    ", ", ".join(xr_names))
     print("  证书:    ", f"acme真证书({domain})" if domain else "自签")
     print("  节点地址:", domain if domain else "公网IP")
-    if split:
-        print("  443方案: ", "SNI分流（reality+网站/ws 全在 443，nginx stream 分流；最强抗封锁）")
-    elif reality443_proto:
-        print("  443方案: ", f"reality直绑443（{reality443_proto}；nginx 仅 :80 续期）")
-    else:
-        print("  nginx前置:", "是（443伪装站+webroot，ws类走443）" if nginx else "否")
+    print("  443方案: ", _443_summary(scheme, domain, sb_names, xr_names))
     print("  名称前缀:", prefix or "(无)")
     print("  伪装域名:", sni + (f"（sing-box）/ {sni_xr}（xray）" if sni_xr else ""))
     for label, value in recap_lines(sb_names, xr_names):
@@ -15449,6 +15558,19 @@ def _cli_validate(a, ap):
                 detail = "、".join(f"{p}（{who}）" for p, who in conflicts[:5])
                 ap.error(f"--hy2-ports {raw} 和这些 UDP 服务重叠（整段 UDP 会被 DNAT 劫给 hy2）："
                          f"{detail}；换一段或填 off")
+    # 443 flag 组合：冲突/缺前提在这里当场报错（takeover 卸载别人之前），
+    # 不许进 run() 静默忽略一个——以前 --nginx 单独给就是被默认开的 reality443
+    # 顶掉、装完才发现 ws 没藏进 443。getattr 兜底：老测试的 Namespace 没这几个字段。
+    try:
+        _cli_443(nginx=getattr(a, "nginx", False),
+                 reality443=getattr(a, "reality_443", False),
+                 no_reality443=getattr(a, "no_reality_443", False),
+                 sni_split=getattr(a, "sni_split", False),
+                 domain=a.domain,
+                 sb_names=_cli_proto_names(getattr(a, "sb", ""), SB),
+                 xr_names=_cli_proto_names(getattr(a, "xray", ""), XRAY))
+    except ValueError as e:
+        ap.error(str(e))
 
 if __name__ == "__main__":
     import sys
@@ -15506,11 +15628,13 @@ if __name__ == "__main__":
     ap.add_argument("--prefix", default="", help="节点名称前缀(如 🇺🇸/🇯🇵)，默认无")
     ap.add_argument("--hy2-ports", default="", help="hy2 端口跳跃范围 起-止，默认 30000-31000；填 off 关闭跳跃走单端口")
     ap.add_argument("--nginx", action="store_true",
-                    help="用 nginx 前置(443伪装站+webroot证书, ws类藏443)，需域名")
+                    help="用 nginx 前置(443伪装站+webroot证书, ws类藏443)，需域名；单独给就生效（reality 不直绑 443）")
+    ap.add_argument("--reality-443", action="store_true",
+                    help="把主力 reality 直绑 443 抗封锁（不给 443 参数时也是这个默认；与 --nginx 同时给要再加 --sni-split）")
     ap.add_argument("--no-reality-443", action="store_true",
-                    help="不把主力 reality 绑到 443（默认会绑，抗 GFW 封端口；会关闭 nginx 前置）")
+                    help="不把主力 reality 绑到 443（单独给 = 443 都不用；配 --nginx = 只开前置）")
     ap.add_argument("--sni-split", action="store_true",
-                    help="最强抗封锁：nginx stream+ssl_preread 按 SNI 分流，reality+网站/ws 全在 443（需域名+reality-vision）")
+                    help="最强抗封锁：nginx stream+ssl_preread 按 SNI 分流，reality+网站/ws 全在 443（需域名+sing-box reality-vision，缺了直接报错）")
     ap.add_argument("--smux", action="store_true",
                     help="ws 类开启 smux 多路复用（网页/小请求更快，大文件下载可能变慢；默认关）")
     ap.add_argument("--yes", action="store_true",
@@ -15518,16 +15642,16 @@ if __name__ == "__main__":
     a = ap.parse_args()
     _cli_validate(a, ap)
 
-    G["domain"], G["email"], G["sni"], G["prefix"], G["hy2_ports"], G["nginx"], G["force"] = \
-        a.domain, a.email, (a.sni or secrets.choice(REALITY_SNI_POOL)), a.prefix, a.hy2_ports, ("1" if a.nginx else ""), a.yes
+    sb = _cli_proto_names(a.sb, SB)                  # all 展开、老写法 vless-reality-* 归一
+    xr = _cli_proto_names(a.xray, XRAY)
+    G["domain"], G["email"], G["sni"], G["prefix"], G["hy2_ports"], G["force"] = \
+        a.domain, a.email, (a.sni or secrets.choice(REALITY_SNI_POOL)), a.prefix, a.hy2_ports, a.yes
     G["sni_auto"] = "" if a.sni else "1"                # 没给 --sni 是随机挑的：探不过自己换（见 _sni_precheck_one）
-    G["reality443"] = "" if a.no_reality_443 else "1"   # 默认把 reality 绑 443（抗封端口）
-    G["sni_split"] = "1" if a.sni_split else ""         # 最强：nginx SNI 分流，全上 443
+    # 443 三个开关一套语义（见 _cli_443）：无 flag 旧默认 reality 直绑，--nginx 单独真生效
+    G["nginx"], G["reality443"], G["sni_split"] = _cli_443(
+        nginx=a.nginx, reality443=a.reality_443, no_reality443=a.no_reality_443,
+        sni_split=a.sni_split, domain=a.domain, sb_names=sb, xr_names=xr)
     G["smux"] = "1" if a.smux else ""                   # ws 类多路复用，默认关
-    sb = list(SB) if a.sb == "all" else [x for x in a.sb.split(",") if x]
-    xr = list(XRAY) if a.xray == "all" else [x for x in a.xray.split(",") if x]
-    sb = [_PROTO_ALIASES.get(x, x) for x in sb]      # 老写法 vless-reality-* 仍然认
-    xr = [_PROTO_ALIASES.get(x, x) for x in xr]
     if not sb and not xr:
         ap.error("至少用 --sb 或 --xray 指定要装的协议")
     # 协议名校验：拼错的名字必须在这里挡下——run() 会先卸载别人的安装(takeover)再 build，
