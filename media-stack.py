@@ -102,7 +102,7 @@ def bj_fmt(fmt, ts=None):
 
 # 版本号：改了代码就 +1，让「8 更新」能显示 vX → vY。
 # 仓库主人定的规矩：只动最后一位，1.5.0 一路加到 1.5.999，前两位不要自己动。
-SCRIPT_VERSION = "1.5.440"
+SCRIPT_VERSION = "1.5.441"
 _T_LOAD = time.monotonic()      # 开播计时用：脚本从这儿开始加载（见 do_heal_gate）
 
 # 本脚本在仓库里的地址，「更新」时用它把自己换成最新版
@@ -2060,12 +2060,18 @@ def issue_cert(domain, crt, key, cf_token):
     r = subprocess.run(
         f"{acme} --issue --dns dns_cf --keylength ec-384 -d '*.{domain}' --server letsencrypt",
         shell=True, text=True, capture_output=True, env=env, timeout=600)
+    out = ((r.stdout or "") + (r.stderr or "")).strip()
     if r.returncode == 0:
         ok("证书签发成功")
+    elif any(s in out for s in ("Domains not changed", "Skipping", "Next renewal time")):
+        # acme.sh 在证书仍有效时会以非 0「跳过续期」，那不是错误（跟 xy-installer
+        # _acme_issue / adguard _issue_attempt 一个口径）；别打成签发失败吓人
+        # （2026-12-25 真机重装：误报后证书照样装好、能用）。
+        ok("已有证书未到期，跳过签发，直接用现有的（到期自动续）")
     else:
         # 原始报错别吞：invalid domain = Token 管不着这个区域，屏上要看得见
         warn("签发未成功，acme.sh 原始报错（最后几行）：")
-        for line in ((r.stdout or "") + (r.stderr or "")).strip().splitlines()[-6:]:
+        for line in out.splitlines()[-6:]:
             print("    " + line)
         warn("若是 invalid domain：Token 的区域范围没选上这个域名，换 Token 重跑安装。继续尝试安装已有证书…")
 
