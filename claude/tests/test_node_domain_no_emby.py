@@ -46,16 +46,16 @@ def flow(i, answers):
     return plain(b.getvalue())
 
 print("流程：不问 Emby")
-out = flow({"emby_domain": EMBY, "emby_shared": True}, [NEW, "yes"])
-check("没有「Emby 也换成」那一问，只问了新域名和 yes", len(ASKED) == 2 and not any("Emby" in a for a in ASKED))
+out = flow({"emby_domain": EMBY, "emby_shared": True}, [NEW, "", "yes"])
+check("没有「Emby 也换成」那一问，只问新域名、令牌（回车复用）和 yes", len(ASKED) == 3 and not any("Emby" in a for a in ASKED))
 check("Emby 共用节点证书：计划里带着 emby_keep（新证书接着盖住它），没有 emby_new",
       PLAN and PLAN[0].get("emby_keep") == EMBY and "emby_new" not in PLAN[0])
 check("不要求给 Emby 的子域建记录（只查节点的）", RES and all(EMBY not in d for d in RES))
 check("屏上说清 Emby 不动、在哪换", "Emby（<子域>.media.zone2.example，换它在「16 自建 Emby → 7 设置 → 10 域名证书」）" in out)
 check("「当前关联的域名」里不列 Emby 的", "list.media.zone2.example" not in out.split("▸ 换之前")[0])
-out = flow({"emby_domain": EMBY, "emby_shared": False}, [NEW, "yes"])
+out = flow({"emby_domain": EMBY, "emby_shared": False}, [NEW, "", "yes"])
 check("Emby 各用各的：emby_keep 为空", PLAN and PLAN[0].get("emby_keep") == "")
-out = flow({}, [NEW, "yes"])
+out = flow({}, [NEW, "", "yes"])
 check("没装 Emby：照常换、不提 Emby", PLAN and "Emby（" not in out)
 check("菜单叫「更换节点域名」", '(2, "更换节点域名"' in open(os.path.join(ROOT, "xy-installer.py"), encoding="utf-8").read())
 
@@ -63,13 +63,13 @@ print("自建 DNS")
 open(x.AGH_DOMAIN_FILE, "w").write("dns.zone3.example\n")
 x._agh_domain = lambda: "dns.zone3.example"
 ROWS.append(("dns.zone3.example", "自建 DNS 自己的证书", "ok", ["自建 DNS：DoT 853"]))
-out = flow({}, [NEW, "yes"])
+out = flow({}, [NEW, "", "yes"])
 check("有自己域名的自建 DNS：不列、不要求建记录、屏上说在 13 → 10 换",
       "dns.zone3.example" not in out.split("▸ 换之前")[0] and all("dns.zone3.example" not in d for d in RES)
       and "自建 DNS（dns.zone3.example，换它在「13 自建 DNS → 10 更换域名证书」）" in out)
 os.remove(x.AGH_DOMAIN_FILE); ROWS.pop()
 x._agh_tls = lambda: {"enabled": "true", "server_name": OLD}
-out = flow({}, [NEW, "yes"])
+out = flow({}, [NEW, "", "yes"])
 check("老装法（自建 DNS 跟节点共用域名）：照旧一起换，一行指到 13 → 10 先分开",
       "自建 DNS 还跟节点共用这个域名，这次会一起换" in out and PLAN)
 x._agh_tls = lambda: {}
