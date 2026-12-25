@@ -266,12 +266,15 @@ def install():
     # 【第一次装只填三样】仓库主人 12/25 对齐 Emby：域名 → 令牌 → 后台账号密码，装之前一次问完，
     # 下载安装那一两分钟不用守着、装完也不再问（以前账号等装完才问，缓冲回车还顶掉过两问）。
     creds = _ask_admin_account(dom)
-    # 53 常被 systemd-resolved 占用，会让向导里 DNS 端口报红过不去——装前先帮忙腾好
+    # 53 常被 systemd-resolved 占用，会让向导里 DNS 端口报红过不去——装前先帮忙腾好。
+    # 都选了装自建 DNS，53 不腾就装不下去，再问一句没意义（仓库主人 12/25：「为什么不让他
+    # 自动腾出来还要我输入y」）：占用者是 systemd-resolved 就自动腾、打一行说明；
+    # 别的程序占着才警告不乱杀（下面 elif）。
     b53 = _port_busy(53)
     if b53 and ("systemd-resolve" in b53 or "systemd" in b53):
-        print(f"\n  ⚠ 53 端口被 {b53} 占用——不腾的话向导里 DNS 端口(53)会报红过不去。")
-        if _ask("  现在就腾出 53（关 systemd-resolved 的 53 桩监听，本机解析改公共 DNS，可逆）? [Y/n]: ").lower() not in ("n", "no"):
-            _do_free53()
+        print(f"\n  53 端口被 {b53} 占用——自动腾出（关 systemd-resolved 的 53 桩监听，"
+              f"本机解析改公共 DNS，可逆，卸载时自动还原）。")
+        _do_free53()
     elif b53:
         print(f"\n  ⚠ 53 端口被 {b53} 占用（不是 systemd-resolved）——请自行确认能否停它，否则向导 DNS 端口会报红。")
 

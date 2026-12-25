@@ -5394,9 +5394,22 @@ def _cf_token_steps(dom):
     print("  令牌名称：DNS-DOT")
     print("  权限：区域 - DNS - 编辑")
     print("     ＋ 区域 - 区域 - 读取")
-    print(f"  区域资源：包括 - 特定区域 - {_root_domain(dom)}")
+    print(f"  区域资源：选「所有区域」最省事；选特定区域必须包括 {_root_domain(dom)}（选错 / 没选会报 invalid domain）")
     print("  其他不动 → 继续以显示摘要 → 创建令牌 → 复制令牌")
     print()
+
+def _ask_cf_token(dom):
+    """要 Cloudflare 令牌的四个入口共用（开节点专用域名 / 装泛域名证书 / 升级泛域名 /
+       换域名），跟 Emby / 私有 DNS 一个口径（12/25 对齐）：步骤写全；acme.sh 里存着也问
+       一句——存的令牌可能管不到这个域名，静默复用签出 invalid domain，人连填令牌的口子
+       都找不到。回车复用返回 ''（签发时不传 env，acme.sh 用存着的）；粘新返回新令牌
+       （调用方传给 cert_install_apply，env 里设 CF_Token）；没存档又粘空返回 None = 取消。"""
+    _cf_token_steps(dom)
+    if _acme_has_cf():
+        print(_hl("1;33", "  ⚠ acme.sh 里已存着一个令牌：全机共用这一个，节点 / Emby / 自建 DNS 证书续期也靠它；"
+                          "换的新令牌要能管全部区域（建时选「所有区域」）"))
+        return _ask("  Cloudflare API Token（回车 = 复用存着的，粘贴新令牌 = 换掉）: ").strip()
+    return _ask("  粘贴 Token: ").strip() or None
 
 def _root_domain(host):
     """收敛到可注册域：node2.example.com → example.com。
@@ -9668,10 +9681,9 @@ def _privdns_domain_enable(c, mode, dns=""):
         return
     covered = _name_covers(cert_names(), name)
     cf = ""
-    if not covered and not _acme_has_cf():
-        _cf_token_steps(dom)
-        cf = _ask("  粘贴 Token: ").strip()
-        if not cf:
+    if not covered:
+        cf = _ask_cf_token(dom)
+        if cf is None:
             print("  没填 Token，已取消，没改动")
             return
     ui_warn("开了以后：节点改用公网查不到的专用域名"
@@ -12979,14 +12991,10 @@ def cert_install_flow(info):
     cf_token = ""
     wildcard = (w == "2")
     if wildcard:
-        if _acme_has_cf():
-            print("  ✓ acme.sh 里已经存着 Cloudflare 凭据，直接用。")
-        else:
-            _cf_token_steps(dom)
-            cf_token = _ask("  粘贴 Token: ").strip()
-            if not cf_token:
-                print("  没填 Token，已取消。")
-                return
+        cf_token = _ask_cf_token(dom)
+        if cf_token is None:
+            print("  没填 Token，已取消。")
+            return
     # 解析检查只对 HTTP-01 有意义：DNS-01 不需要域名指向本机
     if not wildcard:
         try:
@@ -13050,15 +13058,10 @@ def cert_upgrade_flow(i):
     ui_items([(1, "升级成泛域名（DNS-01 · Cloudflare）", None), (0, "返回", None)])
     if (_ask("选择: ") or "0").strip() != "1":
         return
-    cf_token = ""
-    if _acme_has_cf():
-        print("  ✓ acme.sh 里已经存着 Cloudflare 凭据，直接用。")
-    else:
-        _cf_token_steps(dom)
-        cf_token = _ask("  粘贴 Token: ").strip()
-        if not cf_token:
-            print("  没填 Token，已取消。")
-            return
+    cf_token = _ask_cf_token(dom)
+    if cf_token is None:
+        print("  没填 Token，已取消。")
+        return
     print("\n" + "-" * 60)
     print(f"  升级:      {dom}  →  {', '.join(want)}")
     print(f"  验证方式:  {_MODE_TEXT['dns-cf']}")
@@ -14119,13 +14122,10 @@ def cert_change_domain_flow(i):
     cf_token = ""
     if covered:
         print(f"  证书:     {GRN}现有证书已经盖得住 {new} 和 *.{new}，不用重签{N}")
-    elif _acme_has_cf():
-        print("  证书:     要重签一张泛域名的（acme.sh 里已存着 Cloudflare 凭据，直接用）")
     else:
         print("  证书:     要重签一张泛域名的，需要 Cloudflare API Token")
-        _cf_token_steps(new)
-        cf_token = _ask("  粘贴 Token: ").strip()
-        if not cf_token:
+        cf_token = _ask_cf_token(new)
+        if cf_token is None:
             print("  没填 Token，已取消。"); return
 
     # ── 把要动的东西全摆出来再问 ────────────────────────────────────
