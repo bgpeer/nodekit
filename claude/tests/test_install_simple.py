@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""第一次安装只问域名和三组账号密码（仓库主人 11/12 重装时：「这个路径扫描不要出现在刚开始安装里面……这个路径谁知道是什么
+"""第一次安装只问域名和一组统一账号密码（12/25 起三份映射同一组，见 test_ms_unified_account.py）（仓库主人 11/12 重装时：「这个路径扫描不要出现在刚开始安装里面……这个路径谁知道是什么
   路径啊刚开始都懵逼了，刚开始安装就应该是设置网页入口帐号密码和emby帐号密码挂载帐号密码，设置好了直接就安装成功了，
   然后提示叫人家去挂路径」）。
 
@@ -8,7 +8,7 @@
 钉住：
   一、第一次装（simple）不问的那几项走默认值；扫描路径先空着（装完在「3 挂载路径」里加）
   二、重跑时这些项照旧都问（功能没少）
-  三、三组账号：网页入口、Emby、OpenList（用户名密码都能定；格式不对重问）
+  三、统一账号只问一次，映射网页入口、Emby、OpenList 三份
   四、OpenList 用户名：容器起来、密码设好之后再改；改不成说清去哪改
   五、装完只说接下来做什么：挂载路径 → 生成媒体库 → 播放器登录"""
 import importlib.util, os, sys, re
@@ -44,15 +44,11 @@ check("重跑时扫描路径那段说明还在、还是循环到填对为止", "
 check("原来的每一问都还在代码里（没删，只是第一次装不问）", all(t in main for t in ("安装目录（存放配置）", "媒体目录（存放 strm 和字幕）", "时区", "PUID", "PGID",
       "装 Homepage 导航面板", "扫描路径", "strm 生成 cron", "要自动配好 nginx 反代和证书吗", "给它加一道密码")))
 
-print("三、三组账号")
-check("Emby：一行标题说清是干什么的，问用户名（回车 = 不建）、密码（留空随机）", "▸ Emby 账号" in main
-      and 'ask("Emby 用户名（回车＝不建，装完自己去网页设）", "")' in main and 'ask("Emby 密码（留空则随机生成）", "")' in main)
-check("OpenList：第一次装问用户名（默认 admin）、密码（留空随机）", "▸ OpenList 账号" in main and 'ask("OpenList 用户名", cfg["ol_user"])' in main
-      and 'ask("OpenList 密码（留空则随机生成）", "")' in main)
-check("OpenList 用户名 / 密码格式不对：说清规则、重问（跟「7 设置 → 13」同一套规则）", "OL_USER_RE.fullmatch(_u)" in main and "OL_PASS_RE.fullmatch(_p)" in main
-      and main.count("while True:") >= 3)
-check("网页入口：一行标题，问用户名、密码（留空随机）", "▸ 网页入口账号" in main and '"网页入口用户名" if simple' in main and '"网页入口密码（留空则随机生成）" if simple' in main)
-check("每组账号的标题都说了它是登录哪里用的", all(t in main for t in ("播放器登录用", "挂网盘的后台 list.域名 登录用", "打开首页 home.域名 时弹的那道密码")))
+print("三、统一账号只问一次")
+check("第一次装问统一账号并映射三份，不再三遍", "_ask_unified_account(" in main and "_apply_unified_account(" in main
+      and 'ask("OpenList 用户名"' not in main and "网页入口用户名" not in main)
+check("已装重跑旧问法保留：Emby 回车不建、弹框登录用户名", 'ask("Emby 用户名（回车＝不建，装完自己去网页设）", "")' in main
+      and '"登录用户名"' in main)
 
 print("四、OpenList 用户名装的时候定")
 i_init, i_ren, i_emby = main.index('ol_init_setup(cfg["ol_user_want"], cfg["ol_pass"])'), main.index('ol_rename_admin(_d, cfg["ol_user_want"])'), main.index("emby_first_setup(")
