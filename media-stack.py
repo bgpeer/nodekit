@@ -102,7 +102,7 @@ def bj_fmt(fmt, ts=None):
 
 # 版本号：改了代码就 +1，让「8 更新」能显示 vX → vY。
 # 仓库主人定的规矩：只动最后一位，1.5.0 一路加到 1.5.999，前两位不要自己动。
-SCRIPT_VERSION = "1.5.437"
+SCRIPT_VERSION = "1.5.438"
 _T_LOAD = time.monotonic()      # 开播计时用：脚本从这儿开始加载（见 do_heal_gate）
 
 # 本脚本在仓库里的地址，「更新」时用它把自己换成最新版
@@ -14922,6 +14922,44 @@ def ask_domain(prompt, default):
         warn("这不像域名（要像 ys.example.com 这样）；回车用默认的，想退出按 Ctrl-C")
 
 
+def _ask_unified_account(include_emby=True, has_domain=True, ask_fn=None, warn_fn=None):
+    """第一次装只问一次账号密码，映射三份（仓库主人 12/25：「刚开始安装的时候只填一次帐号和密码
+    然后直接映射三份帐号密码设成一样，想三个一个一个的改成不同的要么在软件里面改，要么在这个
+    VPS设置里面改，避免填三次帐号密码麻烦」）。返回 (用户名, 密码, 密码是否随机生成)。
+    校验按最严的 OpenList 规则（OL_USER_RE / OL_PASS_RE，在文件后面定义、调用时已就绪）：
+    这套同时满足弹框（无空格冒号）和 Emby，邮箱形用户名也合法。回车到底：用户名 admin、
+    密码随机（rand_pw 纯字母数字，满足 OL_PASS_RE；装完屏上和使用信息里都看得到）。"""
+    ask_fn = ask_fn or ask
+    warn_fn = warn_fn or warn
+    uses = (["Emby 播放登录"] if include_emby else []) + ["OpenList 挂网盘后台"] \
+        + (["网页入口弹框"] if has_domain else [])
+    print(f"\n{YELLOW}{BOLD}▸ 统一账号{RST}{DIM}（这一组同时用于 {'、'.join(uses)}；"
+          f"装完想分开改去「7 设置 → 11/12/13」一个一个改）{RST}")
+    while True:
+        user = ask_fn("统一用户名", "admin").strip() or "admin"
+        if OL_USER_RE.fullmatch(user) and user.lower() != "guest":
+            break
+        warn_fn("用户名要字母开头，只能用字母、数字和 _ . - @，最长 64 位")
+    while True:
+        pw = ask_fn("统一密码（留空则随机生成）", "").strip()
+        if not pw:
+            return user, rand_pw(16), True
+        if OL_PASS_RE.fullmatch(pw):
+            return user, pw, False
+        warn_fn("密码要 8–64 位，只能用字母、数字和 !@#%^*_+=.,:?~-，不能 - 开头")
+
+
+def _apply_unified_account(cfg, user, pw, made, include_emby=True):
+    """统一组映射进 cfg：Emby / OpenList / 浏览器弹框三份相等。
+    cfg["ol_user"] 不动——配置先照它（admin 或残留库里的旧名）写，容器起来、密码设好之后
+    再改名到 ol_user_want（现有逻辑）；改名不成时旧名 + 统一密码照样登得上，不锁死。
+    已有 Emby API Key 时 include_emby=False：Emby 账号不碰，只映射另外两份。"""
+    if include_emby:
+        cfg["emby_user"], cfg["emby_pass"], cfg["emby_pass_made"] = user, pw, made
+    cfg["ol_user_want"], cfg["ol_pass"] = user, pw
+    cfg["ba_user"], cfg["ba_pass"] = user, pw
+
+
 def main():
     require_root()
     print()
@@ -14970,9 +15008,9 @@ def main():
     if cfg["domain"] and not have("nginx"):
         warn("没检测到 nginx，改用 IP:端口 模式。")
 
-    # 【第一次装只问域名和三组账号密码】仓库主人 11/12 重装时：「这个路径扫描不要出现在刚开始安装里面……这个路径谁知道是
+    # 【第一次装只问域名和一组统一账号密码】仓库主人 11/12 重装时：「这个路径扫描不要出现在刚开始安装里面……这个路径谁知道是
     # 什么路径啊刚开始都懵逼了，刚开始安装就应该是设置网页入口帐号密码和emby帐号密码挂载帐号密码，设置好了直接就安装成功了，
-    # 然后提示叫人家去挂路径」。所以：
+    # 然后提示叫人家去挂路径」；12/25 又说账号只填一次映射三份，别填三次。所以：
     #   · 第一次装（simple）：安装目录、媒体目录、时区、PUID/PGID、Homepage、扫描路径、cron、要不要自动配 nginx、要不要
     #     加弹框密码 —— 全用默认值不问。扫描路径先空着，装完在「3 挂载路径」里扫码挂盘时按实际的盘加。
     #   · 已经装着再点「1 安装」：照旧整套都问 —— 这些项没删，想改的从这里改。
@@ -15013,12 +15051,17 @@ def main():
               f"和服务器在哪无关。{RST}")
     cfg["strm_cron"] = q("strm 生成 cron（6 位：秒 分 时 日 月 周）", DEFAULT_STRM_CRON)
     print()
-    # Emby 账号 + API Key（见 emby_first_setup）：没有 Key 的（新装）在这里定管理员账号，起来后脚本替他建好、密钥自动填上；
-    # 已经有 Key 的（重跑）沿用，不再把它问丢。
+    # 账号：第一次装只问一次统一账号、映射三份（见 _ask_unified_account）；已经有 Emby API Key 的
+    # （残留数据）Emby 不问不改，统一组只映射 OpenList + 弹框。已装重跑照旧：有 Key 沿用、
+    # 没 Key 在这里定 Emby 管理员账号（回车 = 不建），不强制统一。
     cfg["emby_user"] = cfg["emby_pass"] = ""
     cfg["emby_pass_made"] = False
     _k_old = read_emby_api_key(cfg["install_dir"])
-    if _k_old:
+    _uni = None
+    if simple:
+        cfg["emby_api_key"] = ask("Emby API Key（回车＝沿用现在的）", _k_old) if _k_old else ""
+        _uni = _ask_unified_account(include_emby=not _k_old, has_domain=cfg["has_domain"])
+    elif _k_old:
         cfg["emby_api_key"] = ask("Emby API Key（回车＝沿用现在的）", _k_old)
     else:
         cfg["emby_api_key"] = ""
@@ -15038,27 +15081,14 @@ def main():
     cfg["ol_user"] = (read_env(secret_file, "OPENLIST_USER")
                       if os.path.exists(os.path.join(cfg["install_dir"], "openlist", "config", "data.db")) else "") or "admin"
     cfg["ol_pass"] = keep_or_new(secret_file, "OPENLIST_PASS", fallback=env_file)
-    # 第一次装：OpenList（挂网盘用的那个后台）的账号也在这里定。用户名先照 OpenList 自己建的 admin 写配置，
-    # 容器起来、密码设好之后再改名（见下面「OpenList 密码」那段）
+    # OpenList 用户名先照它自己建的 admin（或残留库里的旧名）写配置，容器起来、密码设好之后
+    # 再改名到 ol_user_want（见下面「OpenList 管理员账号」那段）
     cfg["ol_user_want"] = cfg["ol_user"]
-    if simple:
-        print(f"\n{YELLOW}{BOLD}▸ OpenList 账号{RST}{DIM}（挂网盘的后台 list.域名 登录用）{RST}")
-        while True:
-            _u = ask("OpenList 用户名", cfg["ol_user"]).strip() or cfg["ol_user"]
-            if OL_USER_RE.fullmatch(_u) and _u.lower() != "guest":
-                cfg["ol_user_want"] = _u
-                break
-            warn("用户名要字母开头，只能用字母、数字和 _ . - @，最长 64 位")
-        while True:
-            _p = ask("OpenList 密码（留空则随机生成）", "").strip()
-            if not _p:
-                break
-            if OL_PASS_RE.fullmatch(_p):
-                cfg["ol_pass"] = _p
-                break
-            warn("密码要 8–64 位，只能用字母、数字和 !@#%^*_+=.,:?~-，不能 - 开头")
     cfg["ba_user"] = read_env(secret_file, "BA_USER", fallback=env_file) or "media"
     cfg["ba_pass"] = read_env(secret_file, "BA_PASS", fallback=env_file)
+    if _uni:
+        # 第一次装：统一组映射三份（没域名时弹框那份填了也不启用，basic_auth 保持 False）
+        _apply_unified_account(cfg, *_uni, include_emby=not _k_old)
     cfg["basic_auth"] = False
     cfg["host_ip"] = public_ip()
 
@@ -15083,17 +15113,15 @@ def main():
             if not cf_token and not acme_has_cf_creds():
                 cfg["crt"] = ask("证书 fullchain 路径", cfg["crt"])
                 cfg["key"] = ask("证书私钥路径", cfg["key"])
-            if simple:
-                print(f"\n{YELLOW}{BOLD}▸ 网页入口账号{RST}{DIM}（打开首页 home.域名 时弹的那道密码）{RST}")
-            else:
+            if not simple:
                 print()
                 warn("Homepage 是零认证的，挂上公网后知道域名的人就能看到你全部服务地址。")
             cfg["basic_auth"] = q_yn("给它加一道密码？（Emby / OpenList 有自己的账号，不套）", True)
-            if cfg["basic_auth"]:
-                cfg["ba_user"] = ask("网页入口用户名" if simple else "登录用户名", cfg["ba_user"])
-                if not simple:
-                    print(f"  {DIM}密码留空=自动生成随机的（更安全）；想自己定就直接输。{RST}")
-                typed = ask("网页入口密码（留空则随机生成）" if simple else "登录密码（留空则随机生成）", "")
+            if cfg["basic_auth"] and not simple:
+                # 第一次装弹框账号就是统一组（上面已映射），不再问一遍
+                cfg["ba_user"] = ask("登录用户名", cfg["ba_user"])
+                print(f"  {DIM}密码留空=自动生成随机的（更安全）；想自己定就直接输。{RST}")
+                typed = ask("登录密码（留空则随机生成）", "")
                 # 优先级：这次手填的 > 上次存下来的 > 新随机生成的
                 if typed:
                     cfg["ba_pass"] = typed

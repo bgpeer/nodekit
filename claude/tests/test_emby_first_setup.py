@@ -230,10 +230,11 @@ check("乱按：无效选择", "无效选择" in out)
 check("media-stack apikey 这个命令还在", re.search(r'arg in \("apikey", "key"\):\n\s+require_root\(\); set_emby_api_key\(\)', SRC) is not None)
 
 print("六、安装")
-ins = SRC[SRC.index("    # Emby 账号 + API Key（见 emby_first_setup）"):]
+ins = SRC[SRC.index("    # 账号：第一次装只问一次统一账号"):]
 ins = ins[:ins.index("    env_file = os.path.join")]
-check("新装（没有 Key）：问 Emby 用户名、密码（留空随机）；回车 = 不建，走老路",
-      'ask("Emby 用户名（回车＝不建，装完自己去网页设）", "")' in ins and 'ask("Emby 密码（留空则随机生成）", "")' in ins and "rand_pw(16)" in ins)
+check("新装（没有 Key）：统一账号映射进 Emby（回车 admin 必建）；已装重跑没 Key 仍可回车不建",
+      "_ask_unified_account(include_emby=not _k_old" in SRC and "_apply_unified_account(cfg, *_uni, include_emby=not _k_old)" in SRC
+      and 'ask("Emby 用户名（回车＝不建，装完自己去网页设）", "")' in ins and "rand_pw(16)" in ins)
 check("重跑（已有 Key）：默认沿用，不再把它问丢", '_k_old = read_emby_api_key(cfg["install_dir"])' in ins
       and 'ask("Emby API Key（回车＝沿用现在的）", _k_old)' in ins)
 i_up, i_setup, i_sum = SRC.index("docker compose --env-file {env_file} up -d"), SRC.index('emby_first_setup(cfg["emby_user"], cfg["emby_pass"])'), SRC.index('cred_file = os.path.join(cfg["install_dir"], "CREDENTIALS.txt")\n    write_atomic(cred_file, build_summary')
