@@ -3433,6 +3433,115 @@ def _cli_proto_names(raw, table):
         return list(table)
     return [_PROTO_ALIASES.get(x.strip(), x.strip()) for x in raw.split(",") if x.strip()]
 
+# ── 增删协议时的 443 布局（仓库主人 2026-12-25：「把增删这块也改完美」）──
+# 布局首装定死、增删沿用（老节点不动的承诺），增删不做布局迁移（迁移要动老
+# 节点，那是重装的事）。能自动恢复的自动恢复：reality 直绑机器的 443 空出来
+# 后，加回 reality 就钉回去。不能的屏上说清：非前置布局加 ws 会直连被限速、
+# 前置布局加 reality 不会自动升级分流——以前这两样都静默发生，人还以为装好了。
+def _443_layout(st):
+    """state/G 的三个标记 → 布局名 split/front/reality443/none。
+       老机器 reality 直绑时 nginx 也留着（:80 续期），nginx=1+reality443=1
+       必须归 reality443，不能误判成前置（与 _443_apply 的映射对齐）。"""
+    if st.get("sni_split") and st.get("domain"):
+        return "split"
+    if st.get("reality443"):
+        return "reality443"
+    if st.get("nginx") and st.get("domain"):
+        return "front"
+    return "none"
+
+def _public_443_owner():
+    """两个核心现有配置里谁占着公网 443 → (core, 协议名)；没人占返回 None。
+       只认公网监听：分流/前置后面 127.0.0.1 的本地口不算（对外 443 是 nginx）。"""
+    for core in ("sb", "xray"):
+        for ib in _load_core_cfg(core)[1]:
+            if _cfg_port(ib) == 443 and \
+                    str(ib.get("listen", "")) not in ("127.0.0.1", "localhost"):
+                return core, _ib_proto(ib)
+    return None
+
+def _add_443_plan(layout, domain, have_sb, have_xr, pick_sb, pick_xr,
+                  owner443=None, port443_free=True):
+    """增量添加的 443 计划 → (pinned, notes)。
+       pinned = {"sb": {协议: 443}, "xray": {…}} 传给 build()；notes = [(级别, 文案)]，
+       级别 warn 黄字警告 / info 普通提示，flow 只负责打印。纯函数，矩阵可测。"""
+    pinned = {"sb": {}, "xray": {}}
+    notes = []
+    new_reality = [(n, c) for c, picks in (("sb", pick_sb), ("xray", pick_xr))
+                   for n in picks if n in REALITY_443_PRIORITY]
+    new_ws = proto_pick("ws_front", pick_sb, pick_xr)
+    if new_reality:
+        if layout == "reality443":
+            proto, core = pick_reality_443(pick_sb, pick_xr)
+            if owner443:
+                notes.append(("info", f"443 已有主（{owner443[1]} 在用），"
+                                      "新加的 reality 走随机端口"))
+            elif not port443_free:
+                notes.append(("warn", "443 被本脚本之外的服务占着，新加的 reality "
+                                      "只能走随机端口（先腾出 443 再删掉重加可绑回去）"))
+            else:
+                pinned[core][proto] = 443
+                notes.append(("info", f"新加的 {proto} 将绑回 443（这台是 reality 直绑布局）"))
+                rest = [n for n, c in new_reality if (n, c) != (proto, core)]
+                if rest:
+                    notes.append(("info", f"443 只能给一个，其余 reality（{', '.join(rest)}）走随机端口"))
+        elif layout == "front":
+            notes.append(("info", "新加的 reality 走随机端口：增删不会自动升级成 SNI 分流，"
+                                  "想 reality+ws 同时进 443 要全部重装选 SNI 分流"))
+        elif layout == "split":
+            notes.append(("info", "新加的 reality 自动进 443 SNI 分流"))
+        else:
+            notes.append(("info", "新加的 reality 走随机端口：增删不改 443 布局，"
+                                  "想让 reality 上 443 要全部重装选"
+                                  + ("SNI 分流 / reality 直绑" if domain else "reality 直绑")))
+    if new_ws:
+        names = ", ".join(new_ws)
+        if layout in ("front", "split"):
+            notes.append(("info", f"新加的 ws 类（{names}）将挂在 nginx 443 后面"))
+        elif not domain:
+            notes.append(("warn", f"新加的 ws 类（{names}）没域名只能自签证书、走自己端口直连 TLS，"
+                                  "可能被运营商限速到几十 KB/s；想要 ws 进 443 需全部重装"
+                                  "（填域名选 SNI 分流或 nginx 前置）"))
+        else:
+            notes.append(("warn", f"新加的 ws 类（{names}）将走自己端口直连 TLS，"
+                                  "可能被运营商限速到几十 KB/s；想要 ws 进 443 需全部重装"
+                                  "选 SNI 分流或 nginx 前置"))
+    return pinned, notes
+
+def _del_443_notes(layout, domain, have_sb, have_xr, del_sb, del_xr, owner443=None):
+    """删除确认屏的 443 说明 [(级别, 文案)]。删除不改布局标记，加回来能恢复。"""
+    notes = []
+    left_sb = [n for n in have_sb if n not in del_sb]
+    left_xr = [n for n in have_xr if n not in del_xr]
+    left_ws = proto_flag("ws_front", left_sb, left_xr)
+    left_reality = bool(pick_reality_443(left_sb, left_xr)[0])
+    del_ws = proto_flag("ws_front", del_sb, del_xr)
+    del_reality = bool(pick_reality_443(del_sb, del_xr)[0])
+    if layout == "reality443" and owner443 and \
+            owner443[1] in (del_sb if owner443[0] == "sb" else del_xr):
+        notes.append(("info", "443 将空出（占 443 的节点删掉后没人接管）"))
+        if left_ws:
+            notes.append(("warn", "剩下的 ws 类仍走自己端口、不会自动搬进 nginx 前置；"
+                                  "想 ws 进 443 要全部重装选 SNI 分流或 nginx 前置"))
+        notes.append(("info", "以后从「只添加新协议」把 reality 加回来，会自动绑回 443"))
+    elif layout == "split":
+        if del_reality and not left_reality and left_ws:
+            notes.append(("info", "reality 删光后 ws 仍在 443 后面；"
+                                  "以后加回 reality 会自动进 SNI 分流"))
+        elif del_ws and not left_ws and left_reality:
+            notes.append(("info", "ws 删光后 reality 仍走 443 SNI 分流；"
+                                  "以后加回 ws 会自动挂回 443 后面"))
+    elif layout == "front" and del_ws and not left_ws:
+        notes.append(("info", "ws 删光后伪装站仍在 443；以后加回 ws 会自动挂回 443 后面"))
+    return notes
+
+def _print_443_notes(notes, indent="  "):
+    for level, text in notes:
+        if level == "warn":
+            print(indent + _hl("1;33", f"⚠ {text}"))
+        else:
+            print(f"{indent}提示：{text}")
+
 def _tag(prefix, name):
     """节点名 = 前缀 + 分隔点 + 协议名（没设前缀就只有协议名）。
 
@@ -14808,10 +14917,18 @@ def add_protocols_flow(st, have_sb, have_xr):
     # 问哪几项完全由注册表里的 asks 决定，以后加协议不用回来改这里。
     run_asks("add", pick_sb, pick_xr)
 
-    # 新 reality 一律走随机端口：443 已经有主的话抢不得；没有主的话绑 443 还要动
-    # nginx/证书布局，那是重装该干的事。
-    if any(n in REALITY_443_PRIORITY for n in pick_sb + pick_xr) and not st.get("reality443"):
-        print("\n  提示：新加的 reality 走随机端口。想让它独占 443（抗封锁）要走全部重装。")
+    # 443 布局沿用首装的（增删不迁移、老节点不动）：能自动恢复的自动恢复
+    # （reality 直绑机器 443 空着就把新 reality 钉回去），不能的确认前说清
+    # 后果（非前置加 ws 直连被限速、前置加 reality 不自动升级分流）。
+    # 这里先按当前状态报一遍，真正执行时 _add_apply 会按当时的占用再核一遍。
+    _layout = _443_layout(G)
+    _owner = _public_443_owner()
+    _free = port_free(443) if (_layout == "reality443" and not _owner) else True
+    _, _notes = _add_443_plan(_layout, G.get("domain", ""), have_sb, have_xr,
+                              pick_sb, pick_xr, _owner, _free)
+    if _notes:
+        print()
+        _print_443_notes(_notes)
 
     print("\n" + "-" * 60)
     if pick_sb:
@@ -14849,6 +14966,21 @@ def _add_apply(st, pick_sb, pick_xr, have_sb, have_xr):
     # 同名协议（两核心都有）加小上标区分：跟已装的一起算，免得新旧重名
     dup = (set(have_sb) | set(pick_sb)) & (set(have_xr) | set(pick_xr))
 
+    # 443 计划按【执行时】的实际占用再核一遍（前台确认到后台执行之间可能变）：
+    # reality 直绑布局、443 没人占、且真能绑住，才把新 reality 钉回去；
+    # 绑不住（脚本外服务占着）就退回随机端口并警告，绝不硬绑让核心起不来。
+    # hold 住 443 直到核心重启前松开（_release_ports_for 按配置端口松），堵 TOCTOU。
+    _layout = _443_layout(G)
+    _owner = _public_443_owner()
+    _free = port_free(443) if (_layout == "reality443" and not _owner) else True
+    pinned, _notes = _add_443_plan(_layout, G.get("domain", ""), have_sb, have_xr,
+                                   pick_sb, pick_xr, _owner, _free)
+    if any(pinned.values()) and not hold_port(443):
+        pinned = {"sb": {}, "xray": {}}
+        _notes = [n for n in _notes if "绑回 443" not in n[1]] + \
+                 [("warn", "443 刚被别的服务占走，新加的 reality 改走随机端口")]
+    _print_443_notes(_notes)
+
     # 同删除：一个核心失败【不能】把另一个核心已经装好的节点丢在半路——那样节点在
     # 服务器上跑着、订阅里却没有，客户端永远看不到它，而且毫无报错。失败只 break，
     # 下面照样把已经装好的那部分写进链接、刷订阅、记进 state。
@@ -14870,7 +15002,7 @@ def _add_apply(st, pick_sb, pick_xr, have_sb, have_xr):
             ibs = cfg["inbounds"]
         if core == "sb":
             sb_fix_dns(cfg)                     # 新建的、老的都顺手补上（见 sb_fix_dns）
-        ins, lks = build(table, picks, dup=dup, mark=mark)
+        ins, lks = build(table, picks, pinned=pinned[core], dup=dup, mark=mark)
         exist_tags = {ib.get("tag") for ib in ibs}
         add_ins, add_lks = [], []
         for ib, lk in zip(ins, lks):            # tag 撞了就跳过，别把老节点顶掉
@@ -15193,6 +15325,11 @@ def del_protocols_flow(st, have_sb, have_xr):
             print("  连带清理:     ", what)
     if nginx_redo:
         print("  连带清理:      nginx 443 按剩下的节点重建")
+    # 443 布局后果说清：直绑删掉占 443 的 reality 后 ws 不自动进前置；
+    # 删除不改布局标记，以后加回来能自动恢复（见 _add_443_plan）。
+    _print_443_notes(_del_443_notes(_443_layout(G), G.get("domain", ""),
+                                    have_sb, have_xr, del_sb, del_xr,
+                                    _public_443_owner()), indent="  ")
     if not left_sb:
         print(f"{RED}  ⚠ sing-box 将没有任何入站，服务会被停掉并禁用开机自启{OFF}")
     if not left_xr and have_xr:
@@ -15337,6 +15474,8 @@ def _del_apply(st, del_sb, del_xr, have_sb, have_xr):
     except Exception as e:
         print("  ⚠ 订阅刷新失败（节点已删，可到配置菜单点『更新配置』重试）:", e)
 
+    # 只更新协议表：布局标记（nginx/reality443/sni_split）保留不清除，
+    # 以后把删掉的协议加回来才能按原布局恢复（如 reality 自动绑回 443）。
     st.update({"sb": left_sb, "xray": left_xr})
     try:
         json.dump(st, open(STATE_FILE, "w"), ensure_ascii=False, indent=2)
