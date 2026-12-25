@@ -187,8 +187,9 @@ reset()
 out = run_key("0")
 check("还没有 Key：屏上说空着，1 自动生成 / 2 手动填写 / 0 返回", "当前为空" in out and "  1. 自动生成" in out and "  2. 手动填写" in out and "  0. 返回" in out)
 out = run_key("1", "boss", "")
-check("1 自动生成（Emby 还没设置过）：问用户名密码、建账号，随机密码顶格单独一行",
-      "Emby 账号「boss」已建好" in out and re.search(r"\n[A-Za-z0-9]{16}\n", out) is not None and E["done"])
+check("1 自动生成（Emby 还没设置过）：问用户名密码、建账号，随机密码对齐高亮一行（12/25 排法）",
+      "Emby 账号「boss」已建好" in out and re.search(r"密  码   [A-Za-z0-9]{16}\n", out) is not None
+      and "随机生成的用户名和密码，以后在「2 使用信息」里看" in out and E["done"])
 k1 = cur_key()
 check("密钥写进 MediaWarp 配置（行尾注释还在）、.secrets 存一份、MediaWarp 重启",
       re.search(r"auth: [0-9a-f]{32}\s+# Emby API Key", open(MW).read()) is not None and k1 == E["keys"][-1]["AccessToken"]
@@ -249,7 +250,9 @@ except KeyError as e:
 check("总览里 Emby 那一行写用户名；密码不进 CREDENTIALS.txt（以后在 7 → 12 改了这里不会跟着变）", "boss / 装的时候定的" in summ and "TOPSECRET" not in summ)
 cfg["emby_ready"] = False
 check("没自动建的：还是「首登自设」", "首登自设" in m.build_summary(cfg, colored=False))
-check("装完密码在屏上顶格单独一行，并说以后在「2 使用信息」里看", 'print(cfg["emby_pass"])' in SRC and "以后在「2 使用信息」里看" in SRC
+check("装完用户名密码对齐高亮、提示语单独一行（12/25 排法，细节见 test_ms_emby_pass_display）",
+      '_print_emby_admin(cfg["emby_user"], cfg["emby_pass"], cfg["emby_pass_made"])' in SRC
+      and 'print(cfg["emby_pass"])' not in SRC and "以后在「2 使用信息」里看" in SRC
       and "只显示这一次" not in SRC)
 check("装的时候定的密码记进 .secrets（1.5.406）", 'emby_pw_remember(cfg["install_dir"], _key, cfg["emby_user"], cfg["emby_pass"])' in SRC)
 check("收尾那几步：密钥就绪就不再叫人去网页建（没就绪才多一步指路）", 'if not cfg["emby_api_key"]:\n        print(f"      {_n}. 打开上面的 Emby 地址建管理员账号' in SRC)

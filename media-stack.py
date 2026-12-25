@@ -102,7 +102,7 @@ def bj_fmt(fmt, ts=None):
 
 # 版本号：改了代码就 +1，让「8 更新」能显示 vX → vY。
 # 仓库主人定的规矩：只动最后一位，1.5.0 一路加到 1.5.999，前两位不要自己动。
-SCRIPT_VERSION = "1.5.439"
+SCRIPT_VERSION = "1.5.440"
 _T_LOAD = time.monotonic()      # 开播计时用：脚本从这儿开始加载（见 do_heal_gate）
 
 # 本脚本在仓库里的地址，「更新」时用它把自己换成最新版
@@ -14960,6 +14960,14 @@ def _apply_unified_account(cfg, user, pw, made, include_emby=True):
     cfg["ba_user"], cfg["ba_pass"] = user, pw
 
 
+def _print_emby_admin(user, pw, made):
+    """Emby 管理员账号三行：用户名 / 密码对齐高亮，提示语单独一行在下面（仓库主人 12/25 给的排法）。
+       以前提示语塞在密码那行、密码原文顶格挤到下一行没高亮，手机上看断成两截。"""
+    print(f"      用户名   {CYAN}{BOLD}{user}{RST}")
+    print(f"      密  码   {CYAN}{BOLD}{pw}{RST}")
+    print(f"      {DIM}" + ("随机生成的" if made else "你刚才定的") + f"用户名和密码，以后在「2 使用信息」里看{RST}")
+
+
 def main():
     require_root()
     print()
@@ -15314,9 +15322,7 @@ DOMAIN={cfg['domain']}
     if cfg["emby_ready"]:
         print()
         print(f"{YELLOW}{BOLD}▸ Emby 管理员账号{RST}{DIM}（已建好，API 密钥已填上）{RST}")
-        print(f"      用户名   {CYAN}{BOLD}{cfg['emby_user']}{RST}")
-        print(f"      密  码   {DIM}" + ("随机生成的" if cfg["emby_pass_made"] else "你刚才定的") + f"，以后在「2 使用信息」里看：{RST}")
-        print(cfg["emby_pass"])
+        _print_emby_admin(cfg["emby_user"], cfg["emby_pass"], cfg["emby_pass_made"])
     print()
     print(f"  以后敲 {BOLD}emby{RST} 甩出面板地址，敲 {BOLD}media-stack{RST} 看全部。")
     print()
@@ -15431,9 +15437,8 @@ def _emby_key_auto(d):
         return ""
     emby_pw_remember(d, key, name, pw)             # 登得上 = 密码是对的，记一份
     if fresh:
-        ok(f"Emby 账号「{name}」已建好" + ("，密码（以后在「2 使用信息」里看）：" if made else ""))
-        if made:
-            print(pw)
+        ok(f"Emby 账号「{name}」已建好")
+        _print_emby_admin(name, pw, made)
     return key
 
 
