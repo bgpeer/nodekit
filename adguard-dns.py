@@ -263,6 +263,9 @@ def install():
         ui_tip("没有域名：安卓专用 DNS（加密 DoT）用不了，设备只能填本机 IP 走明文 53")
         if _ask("  仍然继续安装（只用明文 53）? [y/N]: ").lower() not in ("y", "yes"):
             return
+    # 【第一次装只填三样】仓库主人 12/25 对齐 Emby：域名 → 令牌 → 后台账号密码，装之前一次问完，
+    # 下载安装那一两分钟不用守着、装完也不再问（以前账号等装完才问，缓冲回车还顶掉过两问）。
+    creds = _ask_admin_account(dom)
     # 53 常被 systemd-resolved 占用，会让向导里 DNS 端口报红过不去——装前先帮忙腾好
     b53 = _port_busy(53)
     if b53 and ("systemd-resolve" in b53 or "systemd" in b53):
@@ -284,8 +287,8 @@ def install():
         print("\n  ✓ AdGuard Home 已安装并启动。")
     else:
         print("\n  已安装，但服务暂未在运行——稍等或看 `systemctl status AdGuardHome`。")
-    if not _auto_setup():   # 替你走完网页向导：随机后台端口 + 你设的账号密码（仓库主人 10/30）
-        _first_setup()      # 没走成：照旧网页向导，统一用默认 3000（先保证进得去），装好后菜单 7 改端口
+    if not creds or not _auto_setup(creds):   # 替你走完网页向导：随机后台端口 + 装前问好的账号（仓库主人 10/30）
+        _first_setup()      # 输了 n / 没走成：照旧网页向导，统一用默认 3000（先保证进得去），装好后菜单 7 改端口
     if _installed():
         _ensure_autoupd_cron()                   # 默认开每天 01:00 自动更新（没关就补写 cron）
         _ensure_ipv6_listen()                    # 机器有 IPv6 就双栈监听（没有不动）
@@ -294,9 +297,9 @@ def _setup_own_domain():
     """装之前给自建 DNS 一个它自己的域名、签一张它自己的证书（域名 + *.域名，DoT 带 ClientID 要泛域名），
        跟节点 / Emby 完全分开（仓库主人 10/29：「各个域名分开互不干预，好操作」）。返回域名；回车 / 没弄成返回 ''。
        以后换域名走菜单 10「更换域名证书」（10/31 加的，后台设置都不动；老装法跟节点共用的也从那儿分出来）。
-       两条 A 记录先查、签之前就查，省得签完才发现手机找不到这台。令牌：acme.sh 里存着就用它（续期也靠它），
-       签不出来多半是那个令牌没管到这个域名的区域——让去 CF 编辑令牌把区域加上，不另贴一个顶掉（acme.sh 只存一个，
-       顶掉以后节点 / Emby 那几张的续期就签不出来了）。"""
+       两条 A 记录先查、签之前就查，省得签完才发现手机找不到这台。令牌紧跟域名问（12/25 对齐 Emby）：
+       acme.sh 里存着也问一句、回车复用、粘新换掉——全机共用一个，换的新令牌要能管全部区域，
+       不然节点 / Emby 那几张的续期就签不出来了；签不成这次填的撤掉、原来的放回（_issue_own_cert）。"""
     R, G_, Y, N = "\033[1;31m", "\033[1;32m", "\033[1;33m", "\033[0m"
     ui_title("自建 DNS 的域名（跟节点分开）")
     nd = (_node_domain() or "").lower()
@@ -334,11 +337,18 @@ def _setup_own_domain():
     conf = os.path.expanduser("~/.acme.sh/account.conf")
     have_tok = os.path.exists(conf) and re.search(r"(?m)^SAVED_CF_Token=", open(conf).read())
     env = ""
-    if not have_tok:
-        _cf_token_steps(dom)
+    _cf_token_steps(dom)
+    if have_tok:
+        # 存着也问一句（12/25 对齐 Emby）：存的令牌可能管不到这个域名，静默复用签出 invalid domain
+        # 人连填令牌的口子都找不到。回车复用；粘新换掉——全机共用一个，醒目说清新令牌要管全部区域。
+        print(_hl("1;33", "  ⚠ acme.sh 里已存着一个令牌：全机共用这一个，节点 / Emby 证书续期也靠它；"
+                          "换的新令牌要能管全部区域（建时选「所有区域」）"))
+        tok = _ask("  Cloudflare API Token（回车 = 复用存着的，粘贴新令牌 = 换掉）: ").strip()
+    else:
         tok = _ask("  粘贴 Cloudflare API Token（粘完回车）: ").strip()
         if not tok:
             print("  没填令牌，这次只用明文 53"); return ""
+    if tok:
         env = f"CF_Token={shlex.quote(tok)} "
     if not _issue_own_cert(acme, dom, env):
         return ""
@@ -682,8 +692,36 @@ def _ask_fresh(prompt):
         if v or time.monotonic() - t0 >= 0.3:
             return v
 
-def _auto_setup():
-    """替你走完网页向导（仓库主人 10/30：「要是直接能改好随机端口最好」）：问用户名、密码，挑一个随机后台端口，
+def _ask_admin_account(dom=""):
+    """问后台账号密码 → (用户名, 密码, 是不是随机生成的)；输 n 返回 None = 改用网页向导。
+       第一次装在下载之前问（12/25 对齐 Emby 三样：域名 → 令牌 → 账号密码），结果传给 _auto_setup；
+       装好了向导没走完那条路 _auto_setup 自己调这里问，问法一样。
+       用户名默认自建 DNS 自己的域名（仓库主人 10/30：「用户名可以直接用自己的域名吗」——真 AdGuard
+       认带点的用户名，登得进去）；没域名才默认 admin。密码明着输（「建议显示，不然新手不知道有没有
+       输入成功，DNS而已又不是什么重要网站」），看得见就不用再输一遍；回车留空随机生成 16 位，
+       装完屏上显示、存一份在菜单 2 里能看。"""
+    Y, N = "\033[1;33m", "\033[0m"
+    print()
+    ui_title("设置后台账号（替你走完网页向导）")
+    dft = dom or _own_domain() or "admin"
+    user = _ask_fresh(f"  后台用户名（回车 = {dft}）: ").strip() or dft
+    while True:
+        pw = _ask_fresh("  后台密码（回车 = 随机生成；手填至少 8 位；输 n = 改用网页向导）: ").strip()
+        if pw.lower() == "n":
+            return None
+        if not pw:
+            pw = "".join(secrets.choice(
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") for _ in range(16))
+            return user, pw, True
+        # 跟用户名 / 域名一样等于没设：域名公网查得到，谁都猜得出（10/31 GCP 实装就设成了一样的）
+        if len(pw) >= 8 and pw.lower() not in (user.lower(), (dom or _own_domain() or "").lower()):
+            return user, pw, False
+        why = "至少 8 位" if len(pw) < 8 else "别跟用户名 / 域名一样"
+        print(f"  {Y}✗ {why}，再输一次{N}")
+
+def _auto_setup(creds=None):
+    """替你走完网页向导（仓库主人 10/30：「要是直接能改好随机端口最好」）：拿装前问好的账号（creds，
+       没给就现问），挑一个随机后台端口，
        调向导背后的接口 /control/install/configure 一次交过去——跟在浏览器里点完向导一样（AdGuard 自己 bcrypt 存密码、
        写配置、当场换到新端口）。以前只改配置文件做不成：没配置时它只开向导，账号密码要它自己哈希。
        10/30 用真的 AdGuard Home v0.107.79 跑通过：200 后新端口当场起来、旧的 3000 关掉、账号能登进去（域名当用户名也行）；
@@ -707,23 +745,11 @@ def _auto_setup():
         else:
             print(f"  {Y}⚠ 自动设置没成：15 秒都没连上安装向导，改用网页向导{N}")
         return False
-    print()
-    ui_title("设置后台账号（替你走完网页向导）")
-    # 用户名默认用自建 DNS 自己的域名（仓库主人 10/30：「用户名可以直接用自己的域名吗」——真 AdGuard 认带点的用户名，
-    # 登得进去）；没域名才默认 admin。密码明着输（「建议显示，不然新手不知道有没有输入成功，DNS而已又不是什么重要网站」），
-    # 看得见就不用再输一遍
-    dft = _own_domain() or "admin"
-    user = _ask_fresh(f"  后台用户名（回车 = {dft}）: ").strip() or dft
-    # 空回车不当「不要了」：装的时候误按的回车会把这问顶掉。要退回网页向导得明着输 n
-    while True:
-        pw = _ask_fresh("  后台密码（至少 8 位；输 n = 改用网页向导）: ").strip()
-        if pw.lower() == "n":
+    if creds is None:                    # 装好了向导没走完那条路：现问，问法跟装前一样
+        creds = _ask_admin_account()
+        if creds is None:
             return False
-        # 跟用户名 / 域名一样等于没设：域名公网查得到，谁都猜得出（10/31 GCP 实装就设成了一样的）
-        if len(pw) >= 8 and pw.lower() not in (user.lower(), (_own_domain() or "").lower()):
-            break
-        why = "没输" if not pw else ("至少 8 位" if len(pw) < 8 else "别跟用户名 / 域名一样")
-        print(f"  {Y}✗ {why}，再输一次{N}")
+    user, pw, pw_made = creds
     port = _pick_web_port(WEB_PORT)
     if not port:
         return False
@@ -743,6 +769,8 @@ def _auto_setup():
         print(f"  {Y}⚠ 设好了，可新端口 {port} 还没起来：等一会儿再打开，或 systemctl status AdGuardHome 看原因{N}")
     ip = _public_ip()
     print(f"\n  {G}✔ 后台设好了：用户名 {user}，后台端口 {port}（随机，以后菜单 7 可改）{N}")
+    if pw_made:
+        print(f"  后台密码（随机生成，菜单 2 里也能看）：{G}{pw}{N}")
     ui_url("后台地址（云防火墙放行这个端口 TCP）", f"http://{ip}:{port}")
     try:
         _agh_apply_settings(user, pw, port)
@@ -1221,7 +1249,7 @@ def _cf_token_steps(dom):
     print("  令牌名称：DNS-DOT")
     print("  权限：区域 - DNS - 编辑")
     print("     ＋ 区域 - 区域 - 读取")
-    print(f"  区域资源：包括 - 特定区域 - {_root_of(dom)}")
+    print(f"  区域资源：选「所有区域」最省事；选特定区域必须包括 {_root_of(dom)}（选错 / 没选会报 invalid domain）")
     print("  其他不动 → 继续以显示摘要 → 创建令牌 → 复制令牌")
     print()
 

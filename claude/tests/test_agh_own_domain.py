@@ -54,7 +54,7 @@ CFD = "https://" + "dash.cloudflare" + ".com"           # 拼出来：测试文�
 print("一、装的时候给自建 DNS 自己的域名、自己的证书")
 open(CONF, "w").write("SAVED_CF_Token='tok-old'\n")
 RES[DOM] = [IP]
-ASK[:] = [DOM]
+ASK[:] = [DOM, ""]
 buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     got = a._setup_own_domain()
@@ -77,7 +77,7 @@ RES[DOM] = []; ASK[:] = [DOM]; RUN.clear()
 with contextlib.redirect_stdout(io.StringIO()):
     got = a._setup_own_domain()
 check("A 记录没指向本机：不签、不写", got == "" and not RUN and not os.path.exists(a.AGH_DOMAIN_FILE))
-RES[DOM] = [IP]; ASK[:] = [DOM]; OUT[0] = "invalid domain\nError adding TXT record"
+RES[DOM] = [IP]; ASK[:] = [DOM, "", ""]; OUT[0] = "invalid domain\nError adding TXT record"
 buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     got = a._setup_own_domain()

@@ -92,8 +92,10 @@ r, out = run([""], ["Passw0rd!x"])
 check("有自建 DNS 域名：用户名回车 = 这个域名（提示里写着）", r and GOT[0]["username"] == "dns.example.com"
       and "回车 = dns.example.com" in PROMPTS[0])
 NEWP[0] = free()
-r, out = run([""], ["", "Passw0rd!x"])
-check("密码空回车不算放弃（装的时候误按的回车）：再问一次", r is True and "没输，再输一次" in out and len(GOT) == 1)
+r, out = run([""], [""])
+check("密码回车留空 = 随机生成 16 位、屏上显示（12/25 对齐 Emby）", r is True and len(GOT) == 1
+      and len(GOT[0]["password"]) == 16 and GOT[0]["password"].isalnum()
+      and GOT[0]["password"] in out and "随机生成" in out)
 NEWP[0] = free()
 r, out = run([""], ["dns.example.com", "Passw0rd!x"])
 check("密码跟用户名 / 域名一样：不收、再问一次（域名公网查得到，等于没设）",
@@ -125,7 +127,7 @@ v2 = a._ask_fresh("密码: ")
 check(f"不到 0.3 秒回来的空回车不算、再问；人按的回车照常算（{v1!r}, {v2!r}）", v1 == "" and v2 == "Passw0rd!x"
       and PROMPTS == ["用户名: ", "密码: ", "密码: "])
 src0 = open(os.path.join(ROOT, "adguard-dns.py"), encoding="utf-8").read()
-body = src0[src0.index("def _auto_setup("):src0.index("\ndef ", src0.index("def _auto_setup(") + 5)]
+body = src0[src0.index("def _ask_admin_account("):src0.index("\ndef ", src0.index("def _ask_admin_account(") + 5)]
 check("用户名、密码两问都用 _ask_fresh（问前清缓冲、不认凭空的空回车）", body.count("_ask_fresh(") == 2)
 ins = src0[src0.index("def install("):src0.index("\ndef ", src0.index("def install(") + 5)]
 check("装好了、向导没走完：再选 1 替你设（不用卸了重装）", "if not os.path.exists(_agh_yaml()):" in ins
@@ -135,7 +137,9 @@ a._agh_api = (lambda orig: (lambda path, body=None, port=None, timeout=5:
 r, out = run(["x"], ["Passw0rd!x"])
 check("接口报错：说一行、改用网页向导", r is False and "改用网页向导" in out)
 src = open(os.path.join(ROOT, "adguard-dns.py"), encoding="utf-8").read()
-check("装完先自动设置，没成才给网页向导步骤", "if not _auto_setup():" in src and src.index("if not _auto_setup():") < src.index("        _first_setup()"))
+check("装完先自动设置，没成才给网页向导步骤", "not _auto_setup(creds)" in src
+      and src.index("not _auto_setup(creds)") < src.index("        _first_setup()", src.index("not _auto_setup(creds)"))
+      and src.index("_ask_admin_account(dom)") < src.index("正在安装 AdGuard Home"))
 for s_ in SERVERS:
     s_.shutdown()
 print("\nALL PASS" if not bad else f"\nFAIL {bad}"); sys.exit(1 if bad else 0)
