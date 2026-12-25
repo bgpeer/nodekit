@@ -102,7 +102,7 @@ def bj_fmt(fmt, ts=None):
 
 # 版本号：改了代码就 +1，让「8 更新」能显示 vX → vY。
 # 仓库主人定的规矩：只动最后一位，1.5.0 一路加到 1.5.999，前两位不要自己动。
-SCRIPT_VERSION = "1.5.438"
+SCRIPT_VERSION = "1.5.439"
 _T_LOAD = time.monotonic()      # 开播计时用：脚本从这儿开始加载（见 do_heal_gate）
 
 # 本脚本在仓库里的地址，「更新」时用它把自己换成最新版
@@ -15008,13 +15008,21 @@ def main():
     if cfg["domain"] and not have("nginx"):
         warn("没检测到 nginx，改用 IP:端口 模式。")
 
+    simple = not is_installed(ms_install_dir())
+    cf_token = ""
+    # 【填域名之后下一步就拿令牌】仓库主人 12/24：「填域名之后下一步就应该拿令牌，而且操作步骤
+    # 指示要写清楚」；12/25 确认顺序域名 → 令牌 → 账号密码。令牌是给这个域名签证书用的、选区域
+    # 还要对照刚填的根域名，挨着填不用切换；也是最容易卡住的一步，放前面先暴露。
+    # 只第一次装提前：已装重跑照旧在「要自动配 nginx」答完之后才问（答不配就不该先问令牌）。
+    if simple and cfg["has_domain"]:
+        cf_token = ask_cf_token(cfg["domain"])
+
     # 【第一次装只问域名和一组统一账号密码】仓库主人 11/12 重装时：「这个路径扫描不要出现在刚开始安装里面……这个路径谁知道是
     # 什么路径啊刚开始都懵逼了，刚开始安装就应该是设置网页入口帐号密码和emby帐号密码挂载帐号密码，设置好了直接就安装成功了，
     # 然后提示叫人家去挂路径」；12/25 又说账号只填一次映射三份，别填三次。所以：
     #   · 第一次装（simple）：安装目录、媒体目录、时区、PUID/PGID、Homepage、扫描路径、cron、要不要自动配 nginx、要不要
     #     加弹框密码 —— 全用默认值不问。扫描路径先空着，装完在「3 挂载路径」里扫码挂盘时按实际的盘加。
     #   · 已经装着再点「1 安装」：照旧整套都问 —— 这些项没删，想改的从这里改。
-    simple = not is_installed(ms_install_dir())
 
     def q(prompt, default):
         return default if simple else ask(prompt, default)
@@ -15097,7 +15105,6 @@ def main():
     cfg["http2_directive"] = False
     cfg["crt"] = f"/etc/nginx/certs/{cfg['domain']}.crt" if cfg["domain"] else ""
     cfg["key"] = f"/etc/nginx/certs/{cfg['domain']}.key" if cfg["domain"] else ""
-    cf_token = ""
     write_nginx = False
 
     if cfg["has_domain"]:
@@ -15109,7 +15116,9 @@ def main():
         write_nginx = q_yn("要自动配好 nginx 反代和证书吗（只新增 conf.d 文件）？", True)
 
         if write_nginx:
-            cf_token = ask_cf_token(cfg["domain"])
+            if not simple:
+                # 第一次装令牌在域名后面已经问过了（见上），这里不再问一遍
+                cf_token = ask_cf_token(cfg["domain"])
             if not cf_token and not acme_has_cf_creds():
                 cfg["crt"] = ask("证书 fullchain 路径", cfg["crt"])
                 cfg["key"] = ask("证书私钥路径", cfg["key"])
