@@ -122,7 +122,7 @@ json.dump({"inbounds": []}, open(cfg_path, "w"))
 names = ("ensure_deps", "_ports_in_cfgs", "_stale_protos", "_load_core_cfg", "build",
          "core_check", "sh", "build_subscription", "read_saved_links",
          "_node_file_parts", "fw_sync", "netprofile_sync", "print_node_links",
-         "print_cloud_ports", "_sub_items", "hold_port", "_public_443_owner",
+         "print_cloud_ports", "_sub_items", "hold_port", "_public_443_owner", "port_free",
          "STATE_FILE", "NODE_FILE", "_CORE_META")
 saved = {k: getattr(m, k) for k in names}
 got = {}
@@ -147,6 +147,7 @@ try:
     m.print_cloud_ports = lambda: None
     m._sub_items = lambda: []
     m.hold_port = lambda *a: True
+    m.port_free = lambda *a: True   # CI 非 root 绑不了 443，真探测会误判被占
     m._public_443_owner = lambda: None
     m.STATE_FILE = os.path.join(tmp, "state.json")
     m.NODE_FILE = os.path.join(tmp, "nodes.txt")
