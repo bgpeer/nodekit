@@ -50,6 +50,10 @@ AGH_DNS_CACHE_TTL_MIN = 60
 AGH_DNS_CACHE_TTL_MAX = 86400
 AGH_FILTER_EASYLIST_URL = "https://anti-ad.net/easylist.txt"
 AGH_FILTER_EASYLIST_NAME = "EasyList"
+# bgpeer/rules 的 ads.txt：category-ads-all 转的 DNS 版名单，跟订阅里 reject 规则集同源，
+# DNS 层和路由层拦同一份（仓库主人 2026-12-26：第一次安装带上，之前是他自己手动加的）。
+AGH_FILTER_ADS_URL = "https://raw.githubusercontent.com/bgpeer/rules/adguard/ads.txt"
+AGH_FILTER_ADS_NAME = "规则集"
 
 # 跟 xy-installer.py 同一套（菜单 13 是子进程跑本文件，主脚本那份管不到这里）
 # 【菜单编号统一高亮】（独占一行的「  3. xx」和并排的「1. a   2. b」都算）仓库主人：「像这种被选项数字 0-20 可以做成高亮的吗，包括里面的选项数字，所有的只要是被选项
@@ -858,14 +862,20 @@ def _agh_apply_settings(user, pw, port=None):
             print(f"  {Y}⚠ 允许的客户端没自动设好（{msg[:60] or code}），照「2 使用方法」第三步手动填{N}")
     elif cid:
         print(f"  {Y}⚠ 泛域名证书还没好，允许的客户端先不设（不然安卓专用 DNS 会被挡），签完证书再手动填{N}")
-    # —— 拦截列表：POST /control/filtering/add_url ——
-    code, msg = _agh_api("/control/filtering/add_url",
-                         {"name": AGH_FILTER_EASYLIST_NAME, "url": AGH_FILTER_EASYLIST_URL,
-                          "whitelist": False}, port=port, auth=auth, timeout=30)
-    if code == 200 or (code == 400 and "already_exists" in (msg or "")):
+    # —— 拦截列表：POST /control/filtering/add_url，两份都加，一份失败不挡另一份 ——
+    flt_ok = True
+    for flt_name, flt_url in ((AGH_FILTER_EASYLIST_NAME, AGH_FILTER_EASYLIST_URL),
+                              (AGH_FILTER_ADS_NAME, AGH_FILTER_ADS_URL)):
+        code, msg = _agh_api("/control/filtering/add_url",
+                             {"name": flt_name, "url": flt_url, "whitelist": False},
+                             port=port, auth=auth, timeout=30)
+        if code == 200 or (code == 400 and "already_exists" in (msg or "")):
+            continue
+        flt_ok = False
+        print(f"  {Y}⚠ 拦截列表「{flt_name}」没自动加上（{msg[:60] or code}），"
+              f"后台 → 过滤器 → DNS 拦截列表手动加 {flt_url}{N}")
+    if flt_ok:
         done.append("拦截列表")
-    else:
-        print(f"  {Y}⚠ 拦截列表没自动加上（{msg[:60] or code}），后台 → 过滤器 → DNS 拦截列表手动加{N}")
     if done:
         print(f"  {G}✔ 已自动设好：{'、'.join(done)}{N}")
     return "加密" in done and "上游 DNS / 缓存" in done
@@ -1193,7 +1203,8 @@ def _usage(port=None, head=None):
     else:
         print(f"    ③ 明文 DNS —— 电视 / 盒子 / IoT / 路由器（放行 53/UDP+TCP；53 被占选菜单 9 自检）")
         print(ip)
-    ui_tip("想多拦广告：后台 → 过滤器 → DNS 拦截列表 → 添加 https://anti-ad.net/easylist.txt")
+    ui_tip("拦截列表已自动带 EasyList + 规则集（ads.txt）两份；没带上的后台 → 过滤器 → DNS 拦截列表手动加 "
+           "https://anti-ad.net/easylist.txt 和 https://raw.githubusercontent.com/bgpeer/rules/adguard/ads.txt")
 
     print("\n  " + "=" * 56)
     print(f"  {C}AdGuard Home 状态参数{N}")
