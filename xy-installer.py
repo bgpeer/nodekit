@@ -5917,6 +5917,20 @@ def _yaml_block_end(tpl, m, ind):
         break
     return end
 
+def _mihomo_reject_privdns(tpl, used):
+    """nameserver-policy 的 rule-set:reject 行：私人 DNS 的 DoH 插入、公共 AdGuard 保留
+       （仓库主人 12/26「公共的保留私人的也插入了」）。mihomo 列表内并发竞速、谁先答用谁，
+       私人挂了公共兜底。只认单行列表写法；自定义模板没有这一行/写法不同就原样返回，不报错。"""
+    m = re.search(r'(?m)^([ \t]*)"rule-set:reject":[ \t]*\[([^\]]*)\][ \t]*$', tpl)
+    if not m:
+        return tpl
+    cur = re.findall(r'"([^"]*)"', m.group(2))
+    priv = [u for u in sorted(set(used.values())) if u not in cur]
+    if not priv:
+        return tpl
+    vals = ", ".join(f'"{u}"' for u in priv + cur)
+    return tpl[:m.start()] + f'{m.group(1)}"rule-set:reject": [{vals}]' + tpl[m.end():]
+
 def _mihomo_privdns(tpl, nodes):
     """mihomo：被藏节点的私有名只去问它的 DNS —— proxy-server-nameserver-policy（mihomo 1.19.20 起才有）。
        模板写了 proxy-server-nameserver 才写这一项（mihomo 规定 policy 不能单独出现，见 config.go）；
@@ -5925,6 +5939,7 @@ def _mihomo_privdns(tpl, nodes):
     used = _privdns_used(nodes)
     if not used:
         return tpl
+    tpl = _mihomo_reject_privdns(tpl, used)
     def entries(ind):
         return "".join(f'\n{ind}"{n}": ["{u}"]' for n, u in used.items())
     for key in ("proxy-server-nameserver-policy", None, "nameserver-policy"):
