@@ -59,15 +59,18 @@ check(f"别的程序占：警告不腾、不问 53（{seq}）",
 seq, prompts, out = run_install(None)
 check(f"53 空闲：不动不问（{seq}）", seq == ["download"] and not prompts)
 
-print("二、xy-installer 令牌步骤：所有区域口径")
+print("二、xy-installer 令牌步骤：CF 新界面口径")
 m = load("xy53", "xy-installer.py")
 buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     m._cf_token_steps("node.example")
 out = buf.getvalue()
-check("区域资源：所有区域最省事，特定区域必须包括根域名，权限两行保留",
-      "所有区域" in out and "特定区域必须包括 node.example" in out
-      and "DNS - 编辑" in out and "区域 - 读取" in out and "DNS-DOT" in out)
+check("新版步骤：设置入口、策略卡片铅笔、2/12 核对、无过期时间、cfut_",
+      "设置 → API 令牌" in out and "区域策略卡片铅笔" in out
+      and "「特定区域」改成「所有区域」" in out and "2/12" in out
+      and "无过期时间" in out and "cfut_" in out and "node.example" not in out
+      and "①" in out and "⑥" in out
+      and not any(__import__("re").match(r"\s*\d{1,2}\.\s", ln) for ln in out.splitlines()))
 
 print("三、共用 helper：有存档回车复用 / 粘新换掉，没存档粘空取消")
 ASK, PROMPTS = [], []

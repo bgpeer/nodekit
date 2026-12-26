@@ -452,7 +452,7 @@ def _issue_own_cert(acme, dom, env=""):
         pass
     print(f"  {G_}✔ 已清干净：这次的证书记录{'和这次填的令牌' if entered else ''}都没留下{N}")
     if "invalid domain" in out:
-        ui_tip(f"令牌管不到 {_root_of(dom)}：建令牌时「区域资源」选「所有区域」，或者这个域名在另一个 Cloudflare 账户")
+        ui_tip(f"令牌管不到 {_root_of(dom)}：建令牌时区域策略卡片选「所有区域」，或者这个域名在另一个 Cloudflare 账户")
     elif re.search(r'"status":\s*429|rateLimited|too many', out, re.I):
         # 11/05 真机：令牌好了，前面几次把 Let's Encrypt 的次数用掉了。仓库主人定的说法：直接红字、说清 7 天 5 次。
         # 只有报的是「1 小时内验证失败太多」（failed authorizations … 1h）才说等 1 小时，那个过一会儿就好
@@ -1256,15 +1256,16 @@ def _root_of(dom):
     return ".".join(parts[-2:])
 
 def _cf_token_steps(dom):
-    """要粘 Cloudflare 令牌前，先把在 CF 后台怎么做列出来（仓库主人 10/15 给的步骤，照抄）。"""
+    """要粘 Cloudflare 令牌前，先把在 CF 后台怎么做列出来（仓库主人 12/26 按 CF 新界面定的步骤，照抄）。"""
     print()
-    print(_hl("1;33", "▸ Cloudflare 令牌怎么做"))
-    print("  CF 主页右上头像 → 配置文件 → API 令牌 → 创建令牌 → 用「编辑区域 DNS」模板")
-    print("  令牌名称：DNS-DOT")
-    print("  权限：区域 - DNS - 编辑")
-    print("     ＋ 区域 - 区域 - 读取")
-    print(f"  区域资源：选「所有区域」最省事；选特定区域必须包括 {_root_of(dom)}（选错 / 没选会报 invalid domain）")
-    print("  其他不动 → 继续以显示摘要 → 创建令牌 → 复制令牌")
+    print(_hl("1;33", "▸ Cloudflare 令牌制作流程获取方法"))
+    print("  ① dash.cloudflare.com 登录 → 右上头像 → 设置 → API 令牌 → 创建令牌 → 策略「编辑区域 DNS」")
+    print("  ② 令牌名称：随便备注使用项目")
+    print("  ③ 点击区域策略卡片铅笔进行编辑 →「特定区域」改成「所有区域」,（如果不改选「特定区域」就必须选上你的该项目主域名，漏了会失败报错）")
+    print("  ④ DNS和区域权限只勾两个：「区域 → ✓读取」「DNS → ✓编辑」")
+    print("     核对：「DNS 和区域」右边显示 2/12，其他组都是 0，就是对的")
+    print("  ⑤ 有效期选「无过期时间」（设了期限，证书到期续期时会断）")
+    print("  ⑥ 继续 → 创建令牌 → 复制（cfut_ 开头，只显示这一次）")
     print()
 
 def _replace_cf_token():

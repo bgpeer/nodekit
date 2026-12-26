@@ -102,7 +102,7 @@ def bj_fmt(fmt, ts=None):
 
 # 版本号：改了代码就 +1，让「8 更新」能显示 vX → vY。
 # 仓库主人定的规矩：只动最后一位，1.5.0 一路加到 1.5.999，前两位不要自己动。
-SCRIPT_VERSION = "1.5.441"
+SCRIPT_VERSION = "1.5.442"
 _T_LOAD = time.monotonic()      # 开播计时用：脚本从这儿开始加载（见 do_heal_gate）
 
 # 本脚本在仓库里的地址，「更新」时用它把自己换成最新版
@@ -625,14 +625,16 @@ def ask_cf_token(domain):
     """填完域名下一步就拿 Token，步骤写全。已有存档凭据也问一句：
     2026-12-25 真机，存的 Token 只选了别的区域，静默复用签发 invalid
     domain，用户连填 Token 的口子都找不到。回车=复用，粘新的=换掉。"""
-    root = ".".join(domain.split(".")[-2:]) if domain else "你的域名"
     print()
     print("  签泛域名证书需要一个 Cloudflare API Token，照下面拿（只用这一次，之后 acme.sh 自己记住）：")
-    print("    1. 打开 dash.cloudflare.com 登录，右上角头像 → 我的个人资料 → API 令牌")
-    print("    2. 创建令牌 → 用模板「编辑区域 DNS」")
-    print(f"    3. 区域资源：选「所有区域」最省事；选「特定区域」就必须选上 {root}（选错/没选会报 invalid domain）")
-    print("    4. 权限要有：区域→DNS→编辑、区域→区域→读取（模板自带，别删）")
-    print("    5. 继续 → 创建令牌，复制那串 Token 粘到下面")
+    print("▸ Cloudflare 令牌制作流程获取方法")
+    print("  ① dash.cloudflare.com 登录 → 右上头像 → 设置 → API 令牌 → 创建令牌 → 策略「编辑区域 DNS」")
+    print("  ② 令牌名称：随便备注使用项目")
+    print("  ③ 点击区域策略卡片铅笔进行编辑 →「特定区域」改成「所有区域」,（如果不改选「特定区域」就必须选上你的该项目主域名，漏了会失败报错）")
+    print("  ④ DNS和区域权限只勾两个：「区域 → ✓读取」「DNS → ✓编辑」")
+    print("     核对：「DNS 和区域」右边显示 2/12，其他组都是 0，就是对的")
+    print("  ⑤ 有效期选「无过期时间」（设了期限，证书到期续期时会断）")
+    print("  ⑥ 继续 → 创建令牌 → 复制（cfut_ 开头，只显示这一次）")
     if acme_has_cf_creds():
         print("  （acme.sh 里已存着一个旧 Token：确认它管得着这个域名就直接回车复用，拿不准就粘新的换掉）")
         return ask("Cloudflare API Token（回车=复用已存的）", "")
