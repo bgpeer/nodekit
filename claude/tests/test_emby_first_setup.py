@@ -253,7 +253,7 @@ check("没自动建的：还是「首登自设」", "首登自设" in m.build_su
 check("装完用户名密码对齐高亮、提示语单独一行（12/25 排法，细节见 test_ms_emby_pass_display）",
       '_print_emby_admin(cfg["emby_user"], cfg["emby_pass"], cfg["emby_pass_made"])' in SRC
       and 'print(cfg["emby_pass"])' not in SRC and "以后在「2 使用信息」里看" in SRC
-      and "只显示这一次" not in SRC)
+      and SRC.count("只显示这一次") == 1)  # 唯一一处是令牌步骤⑥（12/26），密码显示不许有
 check("装的时候定的密码记进 .secrets（1.5.406）", 'emby_pw_remember(cfg["install_dir"], _key, cfg["emby_user"], cfg["emby_pass"])' in SRC)
 check("收尾那几步：密钥就绪就不再叫人去网页建（没就绪才多一步指路）", 'if not cfg["emby_api_key"]:\n        print(f"      {_n}. 打开上面的 Emby 地址建管理员账号' in SRC)
 

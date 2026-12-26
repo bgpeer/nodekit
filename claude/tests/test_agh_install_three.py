@@ -93,8 +93,9 @@ check("粘新令牌：传 env 签发，屏上醒目提醒全机共用、新令�
 buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     a._cf_token_steps(DOM)
-check("令牌步骤区域资源：所有区域最省事，或特定区域必须包括根域名",
-      "所有区域" in buf.getvalue() and "node.example" in buf.getvalue())
+check("令牌步骤新版：设置入口、策略卡片铅笔、2/12、无过期时间",
+      "设置 → API 令牌" in buf.getvalue() and "区域策略卡片铅笔" in buf.getvalue()
+      and "2/12" in buf.getvalue() and "无过期时间" in buf.getvalue())
 
 print("三、第一次装顺序：三样问完才下载，装完不再问账号")
 a.os.geteuid = lambda: 0

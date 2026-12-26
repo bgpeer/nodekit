@@ -21,7 +21,10 @@ buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     m.ask_cf_token("ys.example.com")
 out = buf.getvalue()
-check("步骤含特定区域选根域名", "特定区域" in out and "example.com" in out)
+check("步骤新版：设置入口、策略卡片铅笔、2/12、无过期时间、cfut_",
+      "设置 → API 令牌" in out and "区域策略卡片铅笔" in out and "2/12" in out
+      and "无过期时间" in out and "cfut_" in out and "①" in out
+      and not any(__import__("re").match(r"\s*\d{1,2}\.\s", ln) for ln in out.splitlines()))
 check("已有凭据给回车复用/粘新换掉", "回车复用" in out)
 print("FAIL" if bad else "OK")
 raise SystemExit(1 if bad else 0)

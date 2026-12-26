@@ -202,8 +202,8 @@ x.subprocess.run = lambda cmd, *a, **kw: (RUNS.append(cmd), types.SimpleNamespac
     returncode=1, stdout="Adding TXT value: x for domain: _acme-challenge.q.zone.example\ninvalid domain", stderr=""))[1]
 with quiet() as buf:
     r = x.cert_install_apply(DOM3, False, "", [DOM3, W3])
-check("令牌管不到这个区域（invalid domain）：失败、一行提示去 CF 改令牌的区域资源",
-      r is False and "区域资源加上这个域名" in buf.getvalue())
+check("令牌管不到这个区域（invalid domain）：失败、一行提示去 CF 改区域策略卡片",
+      r is False and "区域策略卡片加上这个域名" in buf.getvalue())
 x.subprocess.run = _run0
 x.cert_covers = lambda p, d: False
 x.have = lambda b: True
@@ -340,8 +340,8 @@ CERT[:] = [DOM1]
 x.privdns_save({"mode": "off", "dns": "", "name": ""})
 acct(False)
 out = run_menu("2", DOH3, "")
-check("没存令牌：先列出 Cloudflare 令牌怎么做、要粘令牌；没粘 → 取消，什么都没动",
-      "Cloudflare 令牌怎么做" in out and "已取消" in out and not DISPATCH and x.privdns_conf()["mode"] == "off")
+check("没存令牌：先列出令牌制作流程、要粘令牌；没粘 → 取消，什么都没动",
+      "Cloudflare 令牌制作流程获取方法" in out and "已取消" in out and not DISPATCH and x.privdns_conf()["mode"] == "off")
 out = run_menu("2", DOH3, "tok-1", "")
 check("粘了令牌、后果红字一行（证书要重签），默认否 → 没动",
       "专用域名" in out and re.search(r"多签 \*\.[a-z0-9]{6}\.zone\.example", out) and not DISPATCH)
