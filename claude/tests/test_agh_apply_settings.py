@@ -24,9 +24,10 @@ def fake_api(path, body=None, port=None, timeout=5, auth=None):
         if path == "/control/access/list":
             return 200, json.dumps(ACCESS)
         return 404, ""
-    GOT[path] = body
-    if path == "/control/filtering/add_url" and body.get("url") == a.AGH_FILTER_EASYLIST_URL:
-        return 200, "OK"
+    if path == "/control/filtering/add_url":
+        GOT.setdefault(path, []).append(body)
+    else:
+        GOT[path] = body
     return 200, "OK"
 a._agh_api = fake_api
 # 用户自己的配置：全部用假值，且每次改动都看函数是不是真的去读它们。
@@ -67,8 +68,12 @@ acc = GOT.get("/control/access/set", {})
 check("允许的客户端：原有 IP 留着、ClientID 追加进去",
       acc.get("allowed_clients") == ["127.0.0.1", "xy0123456789ab"]
       and acc.get("blocked_hosts") == ["bad.example"])
-flt = GOT.get("/control/filtering/add_url", {})
-check("拦截列表：EasyList 地址", flt.get("url") == a.AGH_FILTER_EASYLIST_URL and flt.get("whitelist") is False)
+flt = GOT.get("/control/filtering/add_url", [])
+check("拦截列表：EasyList + 规则集（ads.txt）两份都加、名字对",
+      [(f.get("name"), f.get("url")) for f in flt]
+      == [(a.AGH_FILTER_EASYLIST_NAME, a.AGH_FILTER_EASYLIST_URL),
+          (a.AGH_FILTER_ADS_NAME, a.AGH_FILTER_ADS_URL)]
+      and all(f.get("whitelist") is False for f in flt))
 check("屏上一行 ✔ 汇总，不打印域名以外的用户参数", "✔ 已自动设好" in out and "Passw0rd" not in out)
 
 # 换一个域名 / 证书 / ClientID：函数必须跟着变，证明不是写死的。
@@ -107,6 +112,32 @@ r, out = run()
 check("加密接口 500：报一行 ⚠、DNS / 拦截列表照常、返回 False",
       r is False and "加密没自动设好" in out and "/control/dns_config" in GOT
       and "/control/filtering/add_url" in GOT)
+a._agh_api = fake_api
+
+# 拦截列表已存在（手动加过）：already_exists 算成功，不报错、汇总照常。
+def exists_api(path, body=None, port=None, timeout=5, auth=None):
+    if path == "/control/filtering/add_url":
+        GOT.setdefault(path, []).append(body)
+        return 400, "already_exists"
+    return fake_api(path, body, port, timeout, auth)
+a._agh_api = exists_api
+r, out = run()
+check("拦截列表已存在：already_exists 算成功、无警告",
+      r is True and "拦截列表" in out and "没自动加上" not in out
+      and len(GOT.get("/control/filtering/add_url", [])) == 2)
+a._agh_api = fake_api
+
+# 一份拦截列表失败：另一份照加，警告说清哪份、给手动地址。
+def one_flt_down(path, body=None, port=None, timeout=5, auth=None):
+    if path == "/control/filtering/add_url" and body.get("url") == a.AGH_FILTER_ADS_URL:
+        GOT.setdefault(path, []).append(body)
+        return 500, "boom"
+    return fake_api(path, body, port, timeout, auth)
+a._agh_api = one_flt_down
+r, out = run()
+check("规则集那份失败：EasyList 照加、警告含名字和手动地址",
+      len(GOT.get("/control/filtering/add_url", [])) == 2
+      and "拦截列表「规则集」没自动加上" in out and a.AGH_FILTER_ADS_URL in out)
 a._agh_api = fake_api
 
 src = open(os.path.join(ROOT, "adguard-dns.py"), encoding="utf-8").read()
