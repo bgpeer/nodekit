@@ -41,7 +41,7 @@ check(f"没域名：sing-box 回车默认不带自签协议（{sb}）",
       sb is not None and not (set(sb) & risky) and "hy2" in sb)
 
 prompts, sb, out = run(["example.com", "3"])
-check(f"有域名：sing-box 回车照旧全装（{sb}）", sb is None)
+check(f"有域名：sing-box 回车全装、naive 手动才装（{sb}）", sb == [n for n in m.SB if n != "naive"])
 
 _, _, out = run(["", "3"])
 check("只装 sing-box：提醒不混 xray 的 xhttp-tls / trojan", "xhttp-tls" not in out and "trojan" not in out)

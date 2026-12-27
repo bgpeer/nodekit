@@ -4,7 +4,7 @@
   sing-box 回车 = xray 没选的 + reality-vision（xray 的 reality sing-box 系客户端连不上）。
   2026-12-23 仓库主人：「我想把Xray调成先选协议，第二再选singbox」——双核先问 xray、再问 sing-box，
   sing-box 的默认按 xray 实际选完的现算，xray 手动取消的 sing-box 默认补上。
-  只装一个核心（2 Xray / 3 Sing-box）时回车照旧全装。
+  只装一个核心（2 Xray / 3 Sing-box）时回车全装（naive 除外，2026-12-27 起手动勾才装）。
 """
 import os, sys, io, contextlib, importlib.util
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -46,11 +46,13 @@ check(f"双核先问 xray、再问 sing-box（{order}）",
 check(f"双核：sing-box 回车 = xray 没选的 + reality-vision（{sb}）",
       sb == ["hy2", "reality-vision", "tuic", "vmess-httpupgrade", "anytls", "grpc-tls"])
 check(f"双核：xray 回车 = 全部、不含 trojan（{xr}）", xr == [n for n in m.XRAY if n != "trojan"] and "trojan" not in xr)
-check("两边的协议加起来什么都不缺（trojan 照样能手动勾）", set(sb) | set(xr) | {"trojan"} == set(m.SB) | set(m.XRAY))
+check("两边的协议加起来什么都不缺（trojan/naive 照样能手动勾）",
+      set(sb) | set(xr) | {"trojan", "naive"} == set(m.SB) | set(m.XRAY))
 # xray 手动取消 vless-ws → sing-box 默认现算补上，不漏装
 sb2, _, _ = run("1", xr_pick=[n for n in m.XRAY if n not in ("trojan", "vless-ws")])
 check(f"xray 手动取消 vless-ws：sing-box 默认补上（{sb2}）", "vless-ws" in sb2)
 sb3, _, _ = run("3")
 _, xr2, _ = run("2")
-check(f"只装一个核心：回车照旧全装（{sb3} / {xr2}）", sb3 is None and xr2 is None)
+check(f"只装一个核心：回车全装、naive 手动才装（{sb3} / {xr2}）",
+      sb3 == [n for n in m.SB if n != "naive"] and xr2 is None)
 print("ALL PASS" if not bad else f"{bad} 项没过"); sys.exit(1 if bad else 0)

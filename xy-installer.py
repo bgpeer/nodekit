@@ -343,35 +343,37 @@ def _bind_all(port, proto="tcp"):
     """把一个端口的 v4 和 v6 都绑住（能绑的都绑），返回绑住的 socket 列表；
        任一绑不上就全放掉、返回 []。绑住的 socket 只是占位（不 listen、不收包），
        别的进程再想绑同一个端口会直接 EADDRINUSE——这才是跨进程的占位，
-       _USED_PORTS 只防本进程内重复。
+       _USED_PORTS 只防本进程内重复。proto="both" = TCP+UDP 同端口都绑（naive 双听）。
 
        TCP 带 SO_REUSEADDR：只放过 TIME_WAIT 的旧 socket，不放过正绑着的；
        探 80 这类刚停掉服务的端口时，行为跟以前的 port_free 一致。"""
-    typ = socket.SOCK_DGRAM if proto == "udp" else socket.SOCK_STREAM
+    protos = ("tcp", "udp") if proto == "both" else (proto,)
     socks = []
-    for fam, addr in ((socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")):
-        try:
-            s = socket.socket(fam, typ)
-        except OSError:
-            continue                                  # 没开 IPv6 就跳过 v6
-        try:
-            if fam == socket.AF_INET6:
-                try:
-                    s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-                except OSError:
-                    pass
-            if typ == socket.SOCK_STREAM:
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            s.bind((addr, port))
-            socks.append(s)
-        except OSError:
-            s.close()
-            for x in socks:
-                try:
-                    x.close()
-                except OSError:
-                    pass
-            return []
+    for pr in protos:
+        typ = socket.SOCK_DGRAM if pr == "udp" else socket.SOCK_STREAM
+        for fam, addr in ((socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")):
+            try:
+                s = socket.socket(fam, typ)
+            except OSError:
+                continue                              # 没开 IPv6 就跳过 v6
+            try:
+                if fam == socket.AF_INET6:
+                    try:
+                        s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                    except OSError:
+                        pass
+                if typ == socket.SOCK_STREAM:
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind((addr, port))
+                socks.append(s)
+            except OSError:
+                s.close()
+                for x in socks:
+                    try:
+                        x.close()
+                    except OSError:
+                        pass
+                return []
     return socks
 
 def port_free(port, proto="tcp"):
@@ -386,20 +388,26 @@ def port_free(port, proto="tcp"):
     return bool(socks)
 
 _HELD_PORTS = {}           # 端口 → 占着它的 socket 列表：挑好就绑住不放，服务起来前才松开
+_HELD_PROTOS = {}          # 端口 → 已占住的协议集合（naive 要 TCP+UDP 两边都占）
 
 def hold_port(port, proto="tcp"):
     """绑住端口不放（返回 True=占住了，False=已被占用）。
        占住不放才堵得住 TOCTOU：以前 port_free 探一下立刻放开，挑端口到服务
-       起来中间隔着下内核、签证书几十秒，别的进程正好能占走。"""
-    if port in _HELD_PORTS:
+       起来中间隔着下内核、签证书几十秒，别的进程正好能占走。
+       proto="both" 两边都绑；已占了一边时只补绑另一边。"""
+    want = {"tcp", "udp"} if proto == "both" else {proto}
+    have = _HELD_PROTOS.get(port, set())
+    if want <= have:
         return True
-    socks = _bind_all(port, proto)
+    socks = _bind_all(port, "both" if len(want - have) > 1 else next(iter(want - have)))
     if not socks:
         return False
-    _HELD_PORTS[port] = socks
+    _HELD_PORTS.setdefault(port, []).extend(socks)
+    _HELD_PROTOS[port] = have | want
     return True
 
 def _release_port(port):
+    _HELD_PROTOS.pop(port, None)
     for s in _HELD_PORTS.pop(port, []):
         try:
             s.close()
@@ -1872,7 +1880,9 @@ def selfsigned_risky(sb_names, xr_names):
     """没域名时只能自签的协议：依赖证书的 TLS 类 + tuic。证书冒充借用的大站、却不是那家签的，
        主动探测握一下手就露馅，是封 IP 的头号特征（mack-a 没域名只给 reality）。
        tuic 没有混淆，握手证书一样探得到；hy2 有 salamander 混淆，探测拿不到握手，不在此列。"""
-    return proto_pick("cert", sb_names, xr_names) + (["tuic"] if "tuic" in sb_names else [])
+    # domain_only 的（naive）没域名根本不出现在选择里，不进这个名单
+    return [n for n in proto_pick("cert", sb_names, xr_names)
+            if not SB.get(n, {}).get("domain_only")] + (["tuic"] if "tuic" in sb_names else [])
 
 def warn_selfsigned(sb_names, xr_names):
     """无域名还是装了自签协议（安装向导里回了 n、或命令行直接装）：再提醒一行。"""
@@ -2546,14 +2556,17 @@ def sb_socks5(port, tag):
     return ib, lk
 
 def sb_naive(port, tag):
-    # naive 客户端会校验证书，强烈建议配 --domain 走真证书，自签基本连不上
+    # naive 客户端按 Chrome 的规矩校验证书，自签基本连不上——没域名时不出现在选择里
+    # （注册表 domain_only，仓库主人 2026-12-27 定）。入站不写 network = TCP+UDP 双听
+    # 同一端口：TCP 是 HTTP/2、UDP 是 QUIC(HTTP/3)，一个入站出两个节点共用账号。
     user = "u" + secrets.token_hex(2); pw = new_pw()
     crt, key, insec = ensure_acme()
     ib = {"type": "naive", "tag": tag, "listen": "::", "listen_port": port,
           "users": [{"username": user, "password": pw}],
           "tls": {"enabled": True, "server_name": tls_host(),
                   "certificate_path": crt, "key_path": key}}
-    lk = f"naive+https://{user}:{pw}@{tls_host()}:{port}#{tag}"
+    lk = [f"naive+https://{user}:{pw}@{tls_host()}:{port}?sni={tls_host()}#{tag}",
+          f"naive+quic://{user}:{pw}@{tls_host()}:{port}?sni={tls_host()}#{tag}-quic"]
     return ib, lk
 
 def sb_shadowtls(port, tag):
@@ -2602,9 +2615,12 @@ def sb_vless_vision(port, tag):
 #      teardown 把它收回来——「谁建的谁负责拆」是这张表唯一要守的纪律。
 #   2. 在下面的表里加一行 PROTO(...)，据实填这几项（不填=没有这个性质）：
 #        udp=True       入站是 UDP（hy2 跳跃段的冲突检测据此判断会不会被劫走）
+#        tcp_udp=True   TCP+UDP 同端口双听（naive）：挑端口/占位/防火墙两边都要
 #        reality=True   reality 类（借用 SNI 的预检、443 优先级要用）
 #        ws_front=True  nginx 前置时藏在 443 后面（增删后按配置重建 nginx，见 _nginx_sync_from_cfg）
 #        cert=True      吃服务器证书（无域名时退化成自签+insecure，要进自签告警）
+#        domain_only=True 没域名就不出现在任何选择里（naive：自签证书客户端不认）
+#        no_default=True  不进任何回车默认，手动勾才装（naive）
 #        teardown=fn    删它时要清的副作用。fn(plan=True) 只回答「会清什么」给确认框看，
 #                       fn() 才真动手并回报清了什么；不适用时两种模式都返回 ""
 #        asks=fn        选中它才问的专属设置，fn(mode)，mode 为 install / add
@@ -2621,11 +2637,16 @@ def sb_vless_vision(port, tag):
 #   不要再往那些流程里写协议名——写死一个名字，就是下一个没人记得的坑。
 # ══════════════════════════════════════════════════════════════════════════════
 
-def PROTO(build, *, udp=False, reality=False, ws_front=False, cert=False,
-          teardown=None, asks=None, recap=None):
+def PROTO(build, *, udp=False, tcp_udp=False, reality=False, ws_front=False, cert=False,
+          domain_only=False, no_default=False, teardown=None, asks=None, recap=None):
     """一条协议记录。字段含义见上面的清单。"""
-    return {"build": build, "udp": udp, "reality": reality, "ws_front": ws_front,
-            "cert": cert, "teardown": teardown, "asks": asks, "recap": recap}
+    return {"build": build, "udp": udp, "tcp_udp": tcp_udp, "reality": reality,
+            "ws_front": ws_front, "cert": cert, "domain_only": domain_only,
+            "no_default": no_default, "teardown": teardown, "asks": asks, "recap": recap}
+
+def _sb_options(domain):
+    """sing-box 协议选择列表：没域名时 domain_only 的（naive）不出现。"""
+    return [n for n in SB if domain or not SB[n].get("domain_only")]
 
 def proto_pick(flag, sb_names=(), xr_names=()):
     """选中的协议里带某个性质的那些（据注册表，不靠名字前缀猜）。去重保序。"""
@@ -2814,6 +2835,10 @@ SB = {
                                asks=_asks_smux, recap=_recap_smux),
     "anytls":            PROTO(sb_anytls, cert=True),
     "grpc-tls":          PROTO(sb_vless_grpc_tls, cert=True, ws_front=True),
+    # naive 2026-12-27 启用（两大核心客户端都支持了）：没域名不出现、手动勾才装，
+    # 一个入站 TCP+UDP 双听，出 naive / naive-quic 两个节点。
+    "naive":             PROTO(sb_naive, cert=True, tcp_udp=True,
+                               domain_only=True, no_default=True),
 }
 # 备用（以后想加回，取消注释挪进上面的 SB，按上面的清单据实填标志位）：
 #   vless-vision、trojan：仓库主人 10/29 点头停用——两台机器上这几个先被单独封端口（DMIT 后来整个 IP 的 TCP 被封）。
@@ -2832,7 +2857,6 @@ SB = {
 #                              asks=_asks_smux, recap=_recap_smux),
 #   "vmess-h2":          PROTO(make_sb_vmess("h2"), cert=True),
 #   "socks5":            PROTO(sb_socks5),
-#   "naive": sb_naive,
 #   "shadowtls": sb_shadowtls,
 
 # ============================================================================
@@ -3552,25 +3576,33 @@ def _tag(prefix, name):
     p = (prefix or "").strip()
     return (p + "·" if p else "") + name
 
+def build_pairs(table, names, pinned=None, dup=None, mark=""):
+    """[(inbound, [分享链接…]), …]。builder 可以返回多条链接（naive 一个入站
+       出 naive / naive-quic 两个节点），增删时按入站配对、跳过重名要整组跳。"""
+    pinned = pinned or {}
+    dup = dup or set()
+    names = list(dict.fromkeys(names))           # 去重保序：--sb hy2,hy2 不至于生成两个同 tag inbound
+    pairs = []
+    for n in names:
+        # 名称 = 用户前缀 + 协议名（默认无前缀，别人部署 US/SG 时自己填 🇺🇸/🇸🇬 等）
+        # UDP 协议（hy2/tuic）按 UDP 占位：TCP 探根本探不到 UDP 占用。
+        # tcp_udp（naive 双听）两边都占，任一边被占就换端口。
+        proto = "both" if table[n].get("tcp_udp") else ("udp" if table[n].get("udp") else "tcp")
+        port = pinned.get(n) or next_port(proto)
+        tag = _tag(G.get("prefix", ""), n)
+        if n in dup:                             # 两核心都有该协议 → 尾部小上标区分（sb ¹ / xray ²）
+            tag += mark
+        ib, lk = table[n]["build"](port, tag)
+        pairs.append((ib, list(lk) if isinstance(lk, (list, tuple)) else [lk]))
+    return pairs
+
 def build(table, names, pinned=None, dup=None, mark=""):
     """pinned: {协议名: 固定端口}，用于把某个 reality 协议钉在 443；其余走随机端口。
        dup/mark: 两核心同名协议(vless-ws/vmess-ws/trojan)集合 dup 里的，名字尾部加个小上标
                  mark 区分（sing-box=¹ / xray=²），避免客户端订阅重名报错；比 -xray 后缀短，
                  手机上也显示得下。"""
-    pinned = pinned or {}
-    dup = dup or set()
-    names = list(dict.fromkeys(names))           # 去重保序：--sb hy2,hy2 不至于生成两个同 tag inbound
-    inbounds, links = [], []
-    for n in names:
-        # 名称 = 用户前缀 + 协议名（默认无前缀，别人部署 US/SG 时自己填 🇺🇸/🇸🇬 等）
-        # UDP 协议（hy2/tuic）按 UDP 占位：TCP 探根本探不到 UDP 占用。
-        port = pinned.get(n) or next_port("udp" if table[n].get("udp") else "tcp")
-        tag = _tag(G.get("prefix", ""), n)
-        if n in dup:                             # 两核心都有该协议 → 尾部小上标区分（sb ¹ / xray ²）
-            tag += mark
-        ib, lk = table[n]["build"](port, tag)
-        inbounds.append(ib); links.append(lk)
-    return inbounds, links
+    pairs = build_pairs(table, names, pinned, dup, mark)
+    return [ib for ib, _ in pairs], [lk for _, lks in pairs for lk in lks]
 
 # ============================================================================ 订阅
 # YAML 标量：除了真数字和这两个布尔字面量，字符串一律加引号。
@@ -3705,6 +3737,14 @@ def link_to_proxy(u):
         d["alpn"] = ["h3"]
         if qs.get("sni"): d["sni"] = qs["sni"]
         if insec: d["skip-cert-verify"] = "true"
+        return d
+    if sch in ("naive+https", "naive+quic"):
+        # mihomo 1.19.36+ 才认 type: naive；udp 转发靠 udp-over-tcp（服务端 sing-box 认 UoT）
+        d = {"name": nm("naive"), "type": "naive", "server": host, "port": port,
+             "username": uq(P.username or ""), "password": uq(P.password or ""),
+             "protocol": "quic" if sch == "naive+quic" else "https",
+             "udp": "true", "udp-over-tcp": "true"}
+        if qs.get("sni"): d["sni"] = qs["sni"]
         return d
     if sch == "anytls":
         d = {"name": nm("anytls"), "type": "anytls", "server": host, "port": port, "password": P.username, "udp": "true"}
@@ -4435,6 +4475,8 @@ def serve_sub(reset=False, renew_port=True):
 # --- 协议归类：mihomo 节点 dict → 统一协议键（三格式共用）---
 def proto_key(d):
     t = d.get("type")
+    if t == "naive":
+        return "naive-quic" if d.get("protocol") == "quic" else "naive"
     if t in ("hysteria2", "tuic", "anytls", "trojan"):
         return t if t != "hysteria2" else "hy2"
     if t == "vmess":
@@ -4457,6 +4499,7 @@ PROTO_TO_SBTAG = {
     "vmess-ws": "🇺🇲 VMess_WS", "trojan": "🇺🇲 Trojan_TCP", "hy2": "🇺🇲 Hysteria2_TLS",
     "reality-vision": "🇺🇲 VLESS_Reality_Vision", "reality-grpc": "🇺🇲 VLESS_Reality_gPRC",
     "tuic": "🇺🇲 singbox_tuic", "anytls": "🇺🇲 AnyTLS", "vmess-httpupgrade": "🇺🇲 VMess_HTTPUpgrade_TLS",
+    "naive": "🇺🇲 NaiveProxy", "naive-quic": "🇺🇲 NaiveProxy_QUIC",
     "vless-grpc": "🇺🇲 VLESS_gRPC_TLS",
 }
 
@@ -4540,6 +4583,14 @@ def mihomo_to_sb_outbound(key, d):
                 "password": d["password"],
                 "tls": {"enabled": True, "server_name": sni, "insecure": insec,
                         "alpn": ["h2", "http/1.1"], "utls": utls}}
+    if t == "naive":
+        # sing-box 1.13+ naive outbound：tls 只认 server_name/certificate/ech，
+        # 不写 utls/insecure（写了反而跟 Chrome 指纹对不上）；quic 切 HTTP/3(UDP)。
+        return {"tag": tag, "type": "naive", "server": srv, "server_port": int(d["port"]),
+                "username": d.get("username", ""), "password": d.get("password", ""),
+                "quic": d.get("protocol") == "quic",
+                "udp_over_tcp": {"enabled": True, "version": 2},
+                "tls": {"enabled": True, "server_name": sni}}
     return None
 
 def _sb_has_container(d):
@@ -4871,6 +4922,11 @@ def build_singbox_sub(nodes, tpl_url):
 # hy2 端口跳跃写 mport=起-止（小火箭分享链接的字段名）；起点端口照写，不认 mport 也能连（服务端 DNAT 到真端口）。
 def shadowrocket_line(name, d):
     t = d.get("type"); srv = d["server"]; port = d.get("port")
+    if t == "naive":
+        # 小火箭 App 里有 HTTPS 类型（就是 naive），但配置行写法查不到可靠来源，
+        # 不瞎写——写错一行可能整份配置加载失败。naive 节点不进小火箭这份，
+        # mihomo / sing-box 两份照常有；单条 naive+https 链接可自行导入试。
+        return None
     sni = d.get("servername") or d.get("sni") or srv
     net, wo = d.get("network"), d.get("ws-opts") or {}
     if d.get("encryption"):
@@ -5192,8 +5248,9 @@ def build_shadowrocket_sub(nodes, tpl_url):
         # 10/20 仓库主人苹果实测小火箭配置里的 vision² 通了（指纹 Safari26_3），不再跳过（xhttp 照旧不写，见 shadowrocket_line）
         if sub:
             # 节点订阅照抄分享链接：小火箭不支持 xhttp，跳过；量子加密（VLESS Encryption）单条导入
-            # 仓库主人实测能连，照收（写在配置里的写法查不到支不支持，所以那边还是跳过）
-            if d.get("network") != "xhttp" and d.get("_link"):
+            # 仓库主人实测能连，照收（写在配置里的写法查不到支不支持，所以那边还是跳过）。
+            # naive+https/quic 链接小火箭订阅里会被静默丢掉，不放，免得节点数对不上。
+            if d.get("network") != "xhttp" and d.get("type") != "naive" and d.get("_link"):
                 links.append(d["_link"]); names_list.append(name)
             continue
         try:
@@ -6425,7 +6482,8 @@ def peer_status(url):
         return False, f"不通（{str(e)[:40]}）"
 
 _NODE_SCHEMES = ("vless://", "vmess://", "trojan://", "ss://",
-                 "hysteria2://", "hy2://", "tuic://", "anytls://")
+                 "hysteria2://", "hy2://", "tuic://", "anytls://",
+                 "naive+https://", "naive+quic://")
 
 _SUP = {"0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴",
         "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹"}
@@ -6460,7 +6518,10 @@ def _match_proto(body):
        长的先试——不然 trojan 会把 vless-ws 抢了、reality-vision 会把
        vless-reality-vision 抢了。历史旧名(vless-reality-*)也在匹配集里，
        认出来之后顺手换成现在的短名：老节点点一次『更新配置』就跟着变短，不用重装。"""
-    for proto in sorted(set(SB) | set(XRAY) | set(_PROTO_ALIASES), key=len, reverse=True):
+    # naive-quic 是 naive 入站的第二个节点名（协议段就叫这个，不归一成 naive，
+    # 不然两个节点改名/规范化时会撞成一个）
+    for proto in sorted(set(SB) | set(XRAY) | set(_PROTO_ALIASES) | {"naive-quic"},
+                        key=len, reverse=True):
         if body.endswith(proto):
             return body[:-len(proto)], _PROTO_ALIASES.get(proto, proto)
     return None, ""
@@ -6785,7 +6846,8 @@ def _privdns_ok_link(u):
     q = {k: v[0] for k, v in urllib.parse.parse_qs(P.query).items()}
     if P.scheme == "ss":
         return "@" in P.netloc                           # SIP002；老式整串 base64 的认不准，不藏
-    if P.scheme not in ("vless", "trojan", "hysteria2", "hy2", "tuic", "anytls") or not q.get("sni"):
+    if P.scheme not in ("vless", "trojan", "hysteria2", "hy2", "tuic", "anytls",
+                        "naive+https", "naive+quic") or not q.get("sni"):
         return False                                     # 这几种 link_to_proxy 都只认 sni=（vless 一律按 TLS 写）
     return not (q.get("type") in ("ws", "httpupgrade") and not q.get("host"))
 
@@ -7319,7 +7381,7 @@ def _fw_wanted():
             t = ib.get("type")
             if t in ("hysteria2", "hysteria", "tuic"):
                 add(ib.get("listen_port"), "udp")      # hy2 端口跳跃靠 PREROUTING DNAT，过滤时已是真实端口
-            elif t == "shadowsocks":
+            elif t in ("shadowsocks", "naive"):   # naive TCP+UDP 双听，两边都放行
                 add(ib.get("listen_port"), "tcp"); add(ib.get("listen_port"), "udp")
             else:
                 add(ib.get("listen_port"), "tcp")
@@ -10208,8 +10270,8 @@ def netprofile():
                 hy2 = hy2 or t == "hysteria2"
                 continue
             tcp.add(p)
-            if t == "shadowsocks" or (ib.get("streamSettings") or {}).get("network") == "xhttp":
-                udp.add(p)                                    # 同 _fw_wanted：ss 两种都听，xhttp 能走 h3
+            if t in ("shadowsocks", "naive") or (ib.get("streamSettings") or {}).get("network") == "xhttp":
+                udp.add(p)                                    # 同 _fw_wanted：ss/naive 两种都听，xhttp 能走 h3
     for n in _cdn_load():
         if isinstance(n.get("cf_port"), int):
             tcp.add(n["cf_port"])
@@ -14757,7 +14819,8 @@ def _udp_ports_in_use(include_own=True):
             for ib in _load_core_cfg(core)[1]:
                 # 据注册表认 UDP 协议（按 tag 反查）：以后加 UDP 新协议只改表就行。
                 # 改过名认不出来的漏网之鱼，下面的 ss -lnup 还会再兜一次底。
-                if table.get(_ib_proto(ib), {}).get("udp"):
+                rec = table.get(_ib_proto(ib), {})
+                if rec.get("udp") or rec.get("tcp_udp"):
                     p = _cfg_port(ib)
                     if p:
                         used[p] = f"{label} 的 {ib.get('tag', '?')}"
@@ -14901,13 +14964,15 @@ def add_protocols_flow(st, have_sb, have_xr):
     # 记录里写着、配置里却没有的（上次删到一半被打断等），按【没装】算 —— 否则它既
     # 删不掉又加不回来，人就卡死了。见 _stale_protos。
     stale_sb, stale_xr = _stale_protos(have_sb, have_xr)
-    avail_sb = [n for n in SB   if n not in have_sb or n in stale_sb]
+    _restore_state_to_G(st)
+    # 没域名的机器 naive 不出现在添加列表里（domain_only，2026-12-27 定）
+    avail_sb = [n for n in _sb_options(G.get("domain"))
+                if n not in have_sb or n in stale_sb]
     avail_xr = [n for n in XRAY if n not in have_xr or n in stale_xr]
     if not avail_sb and not avail_xr:
         print("\n  两个核心的协议都已经装齐了，没有可添加的。")
         return
 
-    _restore_state_to_G(st)
     print("\n" + "=" * 60)
     print("  只添加新协议（现有节点的端口/UUID/密码/订阅地址全部不动）")
     print("=" * 60)
@@ -15020,12 +15085,14 @@ def _add_apply(st, pick_sb, pick_xr, have_sb, have_xr):
         ins, lks = build(table, picks, pinned=pinned[core], dup=dup, mark=mark)
         exist_tags = {ib.get("tag") for ib in ibs}
         add_ins, add_lks = [], []
-        for ib, lk in zip(ins, lks):            # tag 撞了就跳过，别把老节点顶掉
+        for ib in ins:                          # tag 撞了就整组跳过，别把老节点顶掉
             if ib.get("tag") in exist_tags:
                 print(f"  ⚠ {name}: 节点名 {ib.get('tag')} 与现有重名，跳过。")
                 continue
             add_ins.append(ib)
-            add_lks.append(lk)
+            # 一入站可多链接（naive / naive-quic）：按节点名归组，tag 本身或 tag-quic
+            add_lks.extend(lk for lk in lks
+                           if _link_name(lk) in (ib.get("tag"), f"{ib.get('tag')}-quic"))
         if not add_ins:
             _release_ports_for(ins)             # 重名跳过的，挑好的端口占位也松开
             continue
@@ -15136,7 +15203,10 @@ def _link_core_proto(u):
     if not seg:
         return "", ""
     core = "sb" if seg.endswith("¹") else ("xray" if seg.endswith("²") else "")
-    return seg.rstrip(_TAG_MARKS), core
+    proto = seg.rstrip(_TAG_MARKS)
+    if proto == "naive-quic":            # naive 入站的第二个节点，删/加都按 naive 算
+        return "naive", core or "sb"
+    return proto, core
 
 def _ib_proto(ib):
     """inbound 的 tag → 协议名（去掉前缀和尾标）。"""
@@ -15579,7 +15649,8 @@ def install_flow():
     # sing-box App / Hiddify / NekoBox 连不上（见 _local_xray_reality），不留 sing-box 这个，用它们的人就一个 reality 都没有。
     # 所以双核先问 xray、再问 sing-box（2026-12-23），sing-box 的默认按 xray 实际选完的现算：
     # xray 那边手动取消的，sing-box 默认补上，一路回车协议不重不漏。
-    # 两边的 reality-vision 各借一个大站（见 _xr_sni）。只装一个核心时回车照旧全装；0/all 永远全装。
+    # 两边的 reality-vision 各借一个大站（见 _xr_sni）。只装一个核心时回车全装（naive 除外，
+    # 手动勾才装）；0/all 是列表全装（没域名时 naive 不在列表里，选不到）。
     xr_default = [n for n in XRAY if n != "trojan"] if core == "1" else None
     _risky = set()
     if not domain:
@@ -15595,11 +15666,15 @@ def install_flow():
     if core in ("1", "2"):
         xr_names = _pick("【xray 协议】", list(XRAY), default=xr_default)
     if core in ("1", "3"):
-        sb_default = ([n for n in SB if n not in xr_names or n == "reality-vision"]
-                      if core == "1" else None)
+        # naive 手动勾才装（no_default）：双核现算、单 sing-box 回车都不带；
+        # 没域名时更不出现在列表里（domain_only），0/all 也选不到它。
+        sb_opts = _sb_options(domain)
+        sb_default = [n for n in sb_opts
+                      if not SB[n].get("no_default")
+                      and (core != "1" or n not in xr_names or n == "reality-vision")]
         if not domain:
-            sb_default = [n for n in (sb_default if sb_default is not None else SB) if n not in _risky]
-        sb_names = _pick("【sing-box 协议】", list(SB), default=sb_default)
+            sb_default = [n for n in sb_default if n not in _risky]
+        sb_names = _pick("【sing-box 协议】", sb_opts, default=sb_default)
     if not sb_names and not xr_names:
         print("没选任何协议，退出。"); return
     if {"reality-vision", "reality-grpc"} & set(xr_names):
@@ -15687,6 +15762,11 @@ def _cli_validate(a, ap):
         a.domain = a.domain.strip()
         if not valid_domain(a.domain):
             ap.error(f"--domain 格式不对（{a.domain}）：要填完整域名，如 example.com")
+    # naive 没域名不给装（客户端校验证书，自签连不上）：CLI 点名了就当场报错，
+    # 不静默跳过；--sb all 展开含 naive，同样要域名。
+    if not a.domain and "naive" in _cli_proto_names(getattr(a, "sb", ""), SB):
+        ap.error("naive 需要域名真证书（客户端会校验证书，自签连不上）："
+                 "请带 --domain example.com，或从 --sb 里去掉 naive")
     if a.email:
         a.email = a.email.strip()
         if not valid_email(a.email):

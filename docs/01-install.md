@@ -31,7 +31,7 @@
 
 | 核心 | 协议 |
 |------|------|
-| **sing-box** | vless-ws、vmess-ws、hy2(端口跳跃+salamander混淆)、reality-vision、tuic（有域名时 UDP 443）、vmess-httpupgrade、anytls、grpc-tls（nginx 前置时挂 443） |
+| **sing-box** | vless-ws、vmess-ws、hy2(端口跳跃+salamander混淆)、reality-vision、tuic（有域名时 UDP 443）、vmess-httpupgrade、anytls、grpc-tls（nginx 前置时挂 443）、naive（需域名，手动勾才装） |
 | **xray** | reality-xhttp（sing-box 不支持 xhttp，由 xray 承载）、xhttp-tls、reality-vision、reality-grpc、vless-ws、vmess-ws、trojan |
 
 > **sing-box 的 vless-vision、trojan 10/29 停用**（仓库主人点头）：两台机器上这几个先被单独封端口，其中一台后来整个 IP 的 TCP 被封。vless-vision 用 reality-vision 代替（同样是 VLESS+Vision，冒充大站、不用自己的证书）；trojan 只留 xray 的那个。已经装了的机器照常跑，「删除协议」里照样能删。
@@ -55,10 +55,17 @@
 > 运营商对 UDP 443 基本放行（YouTube / 谷歌的 QUIC 都走这），随机高端口的 UDP 在 4G 下最容易被限速丢包。
 > nginx、reality 都只占 TCP 443，不冲突。没域名 / 自签，或 UDP 443 被别的程序占着，照旧随机端口。
 >
+> **`naive`（NaiveProxy）**：一个入站 TCP+UDP 双听同一端口，出两个节点——`naive`（TCP / HTTP/2）
+> 和 `naive-quic`（UDP / QUIC），共用同一账号。客户端按 Chrome 的规矩校验证书，**需要域名真证书：
+> 没域名时它不出现在任何选择里**（安装、添加协议、输 `0`/`all` 都没有），命令行 `--sb naive`
+> 没带 `--domain` 会直接报错。有域名时也**不进回车默认，手动勾才装**。客户端版本要求：
+> mihomo 核心 **1.19.36+**（旧核心不认 `type: naive`，整份配置会加载失败）、sing-box 客户端 **1.13+**；
+> 小火箭这份订阅不写 naive 节点（配置行写法没有可靠来源，不瞎写），mihomo / sing-box 两份照常有。
+>
 > ⚠ xhttp 是 xray 专属传输：`sing-box` 和 `小火箭` 都不支持，这两种格式的订阅会自动跳过它
 > （跟 `reality-xhttp` 一样），mihomo 订阅和单条分享链接照常可用。
 
-> **交互安装选「1 双核一起装」时回车的默认**（10/29 起）：先选 xray 协议、再选 sing-box 协议。xray 装全部，只是 `trojan` 不默认（最早被封端口的就是它，要的手动勾）；sing-box 只装 xray 没选的（回车默认组合是 hy2、tuic、vmess-httpupgrade、anytls、grpc-tls，xray 那边手动取消的它会补上），再加 `reality-vision`——xray 的 reality 只收带 X25519MLKEM768 的客户端，sing-box App / Hiddify / NekoBox 连不上，不留 sing-box 这个，用它们的人就没有 reality 可用。两边的 reality-vision 各借一个大站。想全装输 `0`/`all` 或点编号；只装一个核心时回车照常全装。
+> **交互安装选「1 双核一起装」时回车的默认**（10/29 起）：先选 xray 协议、再选 sing-box 协议。xray 装全部，只是 `trojan` 不默认（最早被封端口的就是它，要的手动勾）；sing-box 只装 xray 没选的（回车默认组合是 hy2、tuic、vmess-httpupgrade、anytls、grpc-tls，xray 那边手动取消的它会补上），再加 `reality-vision`——xray 的 reality 只收带 X25519MLKEM768 的客户端，sing-box App / Hiddify / NekoBox 连不上，不留 sing-box 这个，用它们的人就没有 reality 可用。两边的 reality-vision 各借一个大站。想全装输 `0`/`all` 或点编号；只装一个核心时回车照常全装（naive 除外，手动勾才装；没域名时它不在列表里，`0`/`all` 也选不到）。
 >
 > 万一你让两核心装了同名协议（`vless-ws`/`vmess-ws`；老机器上还可能有 `trojan`），为避免客户端订阅**重名报错**，会给它们**尾部各加一个小上标区分**：sing-box 那份加 `¹`、xray 那份加 `²`（如 `vless-ws¹` / `vless-ws²`）。只标撞名的这几个，其余不动；上标短，手机上也显示得下。端口/服务/配置本来就互不冲突。
 
