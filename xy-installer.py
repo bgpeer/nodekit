@@ -2673,7 +2673,15 @@ def _caddyfile_text(host, tcp_port):
     """本脚本的 Caddy 配置：只听本机内部口、终止 TLS（复用节点证书）、
        CONNECT 转 naive h2c 口、其余给伪装站。admin 关（不占 2019，改配置靠重启），
        auto_https 关（不自己申请证书、不占 80/443），只开 h1/h2（不开 h3，
-       不在本机口上再起一个 QUIC 监听）。"""
+       不在本机口上再起一个 QUIC 监听）。
+       站点地址必须 catch-all（:端口）在前、子域名在后：CONNECT 请求的
+       Host/:authority 是要去的目标地址、不是 naive 子域名，Caddy 按 Host
+       匹配站点，只写子域名站点 CONNECT 匹配不上——本地 caddy 2.6.2 实测
+       老写法 h2 CONNECT 回一个空 200 就断、根本不进后端（真机 naive-tcp
+       Timeout、naive-quic 通，2026-12-27），catch-all 在前才转到后端且
+       Proxy-Authorization/Padding/:authority 都透传；forwardproxy 官方
+       写法同理要求 :443 在前。内部口只绑 127.0.0.1 且只有 stream 按 naive
+       子域名 SNI 才转进来，catch-all 不扩大暴露面。"""
     return f"""{{
     admin off
     auto_https off
@@ -2681,7 +2689,7 @@ def _caddyfile_text(host, tcp_port):
         protocols h1 h2
     }}
 }}
-https://{host}:{CADDY_PORT} {{
+:{CADDY_PORT}, https://{host}:{CADDY_PORT} {{
     bind 127.0.0.1
     tls {ACME_CRT} {ACME_KEY}
     header -Server
@@ -2808,6 +2816,15 @@ def _caddy_naive_sync():
     if _caddy_naive_prepare(front["host"], front["tcp_port"]):
         return f"✔ naive Caddy 前置已同步（{front['host']} → 443）"
     return "⚠ naive Caddy 前置同步失败，naive-tcp 可能连不上（naive-quic 不受影响）"
+
+def _caddy_naive_heal():
+    """已装 naive 前置的机器：Caddyfile 跟本版生成的不一样（比如旧版站点
+       地址缺 catch-all，CONNECT 匹配不上站点）或服务没在跑 → 同步一次。
+       进面板 / 每日 cron 调，菜单 19 更新后不用删加 naive 就修好。
+       没有前置形态什么都不做；同步失败只回一行警告。"""
+    if not _naive_front_from_cfg():
+        return ""
+    return _caddy_naive_sync()
 
 def _naive_front_privdns_sync():
     """私有解析开/关、换根域名后，已装 naive 前置的子域名跟着迁：
@@ -8727,6 +8744,9 @@ def cfg_auto_run():
     ng = _nginx_rules_heal()                    # nginx 还是老规则（路径被摸到不回 404 页）：重建一次，平滑重载不断连接
     if ng:
         print(f"{time.strftime('%F %T')} {ng}")
+    cm = _caddy_naive_heal()                    # naive 前置的 Caddyfile 是旧版（缺 catch-all）：同步一次
+    if cm:
+        print(f"{time.strftime('%F %T')} {cm}")
     n = _xray_pq_health()                       # 借用目标站换了短证书链：关掉抗量子签名，不然 xray 的 reality 全断
     if n:
         print(f"{time.strftime('%F %T')} 借用目标站证书链变短，{n} 个 xray reality 节点关掉了抗量子签名（订阅已重建）")
@@ -15211,6 +15231,9 @@ def main_menu():
     ng = _nginx_names_heal()                     # 换节点域名留在 server_name 里的旧名字：清掉（平滑重载）
     if ng:
         print("  " + ng)
+    cm = _caddy_naive_heal()                     # naive 前置的 Caddyfile 是旧版（缺 catch-all）：同步一次，不用删加
+    if cm:
+        print("  " + cm)
     if sr_onelink_heal():
         print("  ✔ 小火箭改回一个链接：节点写进配置了，小火箭里那条节点订阅可以删掉")
     if _sub_server_heal():

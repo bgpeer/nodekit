@@ -92,7 +92,10 @@ chk("@naive.example.com:443?" in lks[1] and lks[1].endswith("#naive-quic"),
     "naive-quic 链接是子域名:443")
 cf = open(m.CADDY_CONF).read()
 for frag in ("admin off", "auto_https off", "protocols h1 h2",
-             "https" + f"://naive.example.com:{m.CADDY_PORT}", "bind 127.0.0.1",
+             # CONNECT 的 Host 是目标地址不是子域名：站点必须 catch-all 在前，
+             # 只写子域名站点 CONNECT 匹配不上（真机 naive-tcp Timeout）
+             f":{m.CADDY_PORT}, https" + f"://naive.example.com:{m.CADDY_PORT}",
+             "bind 127.0.0.1",
              f"tls {m.ACME_CRT} {m.ACME_KEY}", "method CONNECT",
              "header Proxy-Authorization *", "header Padding *",
              "reverse_proxy h2c://127.0.0.1:23456",
@@ -306,6 +309,36 @@ chk(len(ns) == 2 and all(d["server"] == PRIV_NAIVE and d["sni"] == PRIV_NAIVE
     "① 私有开+前置：订阅 naive server/sni=隐藏子域名 port=443")
 chk(check_extra and check_extra[-1] == (PRIV_NAIVE,),
     "私有校验一并问 naive 隐藏子域名")
+# 四处名字同源：入站 server_name / 存盘 sni / stream map key / Caddy 站点 /
+# 订阅 server+sni 全是隐藏子域名，公开体系名字一处都不许出现
+# （2026-12-27 真机：订阅已是隐藏名但 TCP 不通，逐处核对防 SNI 不命中分流）
+write_sb_cfg(ibs)
+_ws, _stream = m._nginx_backends_from_cfg()
+m.NGINX_STREAM[:] = _stream
+_stream_txt = m._stream_conf_text()
+_cf = open(m.CADDY_CONF).read()
+chk({"sni": PRIV_NAIVE, "port": m.CADDY_PORT} in _stream
+    and f"{PRIV_NAIVE}  127.0.0.1:{m.CADDY_PORT};" in _stream_txt
+    and f":{m.CADDY_PORT}, https" + f"://{PRIV_NAIVE}:{m.CADDY_PORT}" in _cf
+    and ibs[1]["tls"]["server_name"] == PRIV_NAIVE
+    and all("sni=" + PRIV_NAIVE in u for u in lks)
+    and all(d["server"] == PRIV_NAIVE and d["sni"] == PRIV_NAIVE for d in ns),
+    "① 四处 naive 名字一致：入站/存盘 sni/stream map/Caddy/订阅全隐藏子域名")
+chk("naive.example.com" not in _cf and "naive.example.com" not in _stream_txt
+    and "naive.node.example.com" not in _cf
+    and "naive.node.example.com" not in _stream_txt,
+    "① Caddy/stream 里没有公开体系 naive 子域名")
+# 老版 Caddyfile（站点只有子域名、缺 catch-all）：进面板/cron 自愈同步，
+# 菜单 19 更新后不用删加 naive。本地 caddy 2.6.2 实测老写法 h2 CONNECT
+# 回空 200、根本不进后端（naive-tcp Timeout），新写法才转到后端。
+open(m.CADDY_CONF, "w").write(
+    "https" + f"://{PRIV_NAIVE}:{m.CADDY_PORT} {{\n}}\n")
+_heal_msg = m._caddy_naive_heal()
+chk("已同步" in _heal_msg
+    and f":{m.CADDY_PORT}, https" + f"://{PRIV_NAIVE}:{m.CADDY_PORT}"
+    in open(m.CADDY_CONF).read(),
+    "老 Caddyfile 缺 catch-all → 自愈同步成新写法")
+chk(m._caddy_naive_heal() == "", "Caddyfile 已是新写法 → 自愈不重复动")
 sb_ob = m.mihomo_to_sb_outbound("naive-tcp", ns[0])
 chk(sb_ob["server"] == PRIV_NAIVE and sb_ob["tls"]["server_name"] == PRIV_NAIVE
     and sb_ob["server_port"] == 443, "① sing-box 出站 server/sni/端口一致")
