@@ -3321,7 +3321,7 @@ def pick_reality_443(sb_names, xr_names):
 # ── 443 方案：向导只问一问、CLI flag 一套语义（仓库主人 2026-12-25：「那要改的话要改完美」）──
 # 以前 nginx 前置 / SNI 分流 / reality 绑 443 三问连着回车默认开，后面一问把前面
 # 答应的顶掉：不能分流的机器（只装 xray、sing-box 没选 reality-vision、分流答 n）
-# 一路回车，nginx 前置被 reality 直绑关掉，ws 改走自己端口被运营商限速；CLI 单独
+# 一路回车，nginx 前置被 reality 直绑关掉，ws 改走自己端口；CLI 单独
 # --nginx 也被默认开的 reality443 顶掉、等于白加。443/TCP 只能一个程序直占，
 # reality 与网站/ws 同时进 443 只有 SNI 分流一条路，所以本来就该是一道选择题。
 def _443_options(domain, sb_names, xr_names):
@@ -3338,8 +3338,8 @@ def _443_options(domain, sb_names, xr_names):
                 ("nginx", f"nginx前置（{front}，reality走自己端口）"),
                 ("reality443", f"reality直绑443{direct}"),
                 ("none", "都不用（各走自己端口）")]
-    if domain and has_ws:                             # 不能分流但有 ws：前置默认，保 ws 不被限速
-        opts = [("nginx", "nginx前置（ws类进443，保ws不被限速"
+    if domain and has_ws:                             # 不能分流但有 ws：前置默认，ws 进 443
+        opts = [("nginx", "nginx前置（ws类进443，与伪装站共用端口"
                           + ("，reality走自己端口）" if has_reality else "）"))]
         if has_reality:
             opts.append(("reality443", "reality直绑443（ws类走自己端口）"))
@@ -3436,7 +3436,7 @@ def _cli_proto_names(raw, table):
 # ── 增删协议时的 443 布局（仓库主人 2026-12-25：「把增删这块也改完美」）──
 # 布局首装定死、增删沿用（老节点不动的承诺），增删不做布局迁移（迁移要动老
 # 节点，那是重装的事）。能自动恢复的自动恢复：reality 直绑机器的 443 空出来
-# 后，加回 reality 就钉回去。不能的屏上说清：非前置布局加 ws 会直连被限速、
+# 后，加回 reality 就钉回去。不能的屏上说清：非前置布局加 ws 走自己端口、
 # 前置布局加 reality 不会自动升级分流——以前这两样都静默发生，人还以为装好了。
 def _443_layout(st):
     """state/G 的三个标记 → 布局名 split/front/reality443/none。
@@ -3500,11 +3500,11 @@ def _add_443_plan(layout, domain, have_sb, have_xr, pick_sb, pick_xr,
             notes.append(("info", f"新加的 ws 类（{names}）将挂在 nginx 443 后面"))
         elif not domain:
             notes.append(("warn", f"新加的 ws 类（{names}）没域名只能自签证书、走自己端口直连 TLS，"
-                                  "可能被运营商限速到几十 KB/s；想要 ws 进 443 需全部重装"
+                                  "想要 ws 进 443 需全部重装"
                                   "（填域名选 SNI 分流或 nginx 前置）"))
         else:
             notes.append(("warn", f"新加的 ws 类（{names}）将走自己端口直连 TLS，"
-                                  "可能被运营商限速到几十 KB/s；想要 ws 进 443 需全部重装"
+                                  "想要 ws 进 443 需全部重装"
                                   "选 SNI 分流或 nginx 前置"))
     return pinned, notes
 
@@ -7585,9 +7585,8 @@ def _run_install(sb_names, xr_names):
         elif not sni_split_preflight():
             G["sni_split"] = ""; G["reality443"] = "1"    # 退回 reality-443 直连
             if proto_flag("ws_front", sb_names, xr_names):
-                # 退回直绑的代价要说清：ws 类不再藏 443，自己端口的 TLS 长连接
-                # 可能被运营商限速（2026-12-24 真机就是这么慢的）。
-                ui_warn("443 分流装不上，退回 reality 直绑 443：ws 类改走自己端口，可能被运营商限速")
+                # 退回直绑的后果要说清：ws 类不再藏 443，改走自己端口。
+                ui_warn("443 分流装不上，退回 reality 直绑 443：ws 类改走自己端口")
             for k in ("sni", "sni_xr"):                   # 偷自己离不开分流：换回大站
                 if _sni_is_self(G.get(k)):
                     G[k] = secrets.choice([x for x in REALITY_SNI_POOL if x not in (G.get("sni"), G.get("sni_xr"))])
@@ -14935,7 +14934,7 @@ def add_protocols_flow(st, have_sb, have_xr):
 
     # 443 布局沿用首装的（增删不迁移、老节点不动）：能自动恢复的自动恢复
     # （reality 直绑机器 443 空着就把新 reality 钉回去），不能的确认前说清
-    # 后果（非前置加 ws 直连被限速、前置加 reality 不自动升级分流）。
+    # 后果（非前置加 ws 走自己端口、前置加 reality 不自动升级分流）。
     # 这里先按当前状态报一遍，真正执行时 _add_apply 会按当时的占用再核一遍。
     _layout = _443_layout(G)
     _owner = _public_443_owner()

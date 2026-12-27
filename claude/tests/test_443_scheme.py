@@ -3,7 +3,7 @@
 
 以前 nginx 前置 / SNI 分流 / reality 绑 443 三问连着回车默认开，后面一问会把
 前面答应的顶掉：只装 xray 等不能分流的机器一路回车，nginx 前置被 reality
-直绑关掉，ws 改走自己端口被运营商限速；命令行单独 --nginx 也不生效。
+直绑关掉，ws 改走自己端口；命令行单独 --nginx 也不生效。
 现在向导只问一问「443 方案」（回车 = 1 = 推荐），CLI flag 组合语义见
 _cli_443。SNI 分流是 reality 与网站/ws 同时进 443 的唯一方式，直占只能二选一。
 """
@@ -27,7 +27,7 @@ o = m._443_options(DOM, ["reality-vision", "hy2"], [])
 check(f"可分流无 ws：四项照列、文案不提 ws（{labels(o)}）",
       keys(o) == ["split", "nginx", "reality443", "none"] and "ws" not in labels(o))
 o = m._443_options(DOM, ["hy2"], ["reality-vision", "vless-ws"])
-check(f"不可分流+ws+reality：前置默认（保 ws），reality 直绑第二（{keys(o)}）",
+check(f"不可分流+ws+reality：前置默认（ws 进 443），reality 直绑第二（{keys(o)}）",
       keys(o) == ["nginx", "reality443", "none"])
 o = m._443_options(DOM, ["vless-ws"], [])
 check(f"不可分流+ws 无 reality：只有前置/都不用，文案不提 reality（{labels(o)}）",
