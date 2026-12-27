@@ -3,7 +3,7 @@
 
 443 布局首装定死、增删沿用。以前的坑：reality 直绑机器删掉 reality 再加回来
 走随机端口回不到 443 还不提示；reality 直绑/都不用机器加 ws 走自己端口直连
-TLS（被运营商限速那种）没警告。现在能自动恢复的自动恢复（443 空着就把新
+TLS 没说明。现在能自动恢复的自动恢复（443 空着就把新
 reality 钉回去），不能的（增删不做布局迁移）屏上说清后果。
 """
 import os, sys, io, json, tempfile, contextlib, importlib.util
@@ -50,8 +50,9 @@ check("A 443被脚本外服务占：不钉、警告写清原因",
 # ── B：非前置布局加 ws 类警告；前置/分流无警告 ──
 for layout, dom in (("reality443", DOM), ("none", DOM), ("none", "")):
     pin, notes = plan(layout, pick_xr=["vless-ws"], domain=dom)
-    check(f"B {layout}/域名={bool(dom)} 加 ws 黄字警告限速+重装才进443",
-          warns(notes) and "限速" in texts(notes) and "重装" in texts(notes))
+    check(f"B {layout}/域名={bool(dom)} 加 ws 黄字说明走自己端口+重装才进443、不提限速",
+          warns(notes) and "自己端口" in texts(notes) and "重装" in texts(notes)
+          and "限速" not in texts(notes))
 pin, notes = plan("none", pick_xr=["vless-ws"], domain="")
 check("B 没域名加 ws 文案带自签", "自签" in texts(notes))
 for layout in ("front", "split"):
@@ -111,7 +112,8 @@ try:
     with contextlib.redirect_stdout(buf):
         m.add_protocols_flow(dict(st), ["reality-vision"], [])
     out = buf.getvalue()
-    check("flow：直绑机器加 ws 确认前出现限速警告", "限速" in out and "重装" in out)
+    check("flow：直绑机器加 ws 确认前说明走自己端口、不提限速",
+          "自己端口" in out and "重装" in out and "限速" not in out)
 finally:
     for k, v in saved.items(): setattr(m, k, v)
 
