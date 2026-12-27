@@ -179,6 +179,15 @@ SITE_FB_PORT      = 8445        # 本地明文伪装站：trojan 收到不是 tr
 NGINX_FB_CONF     = "/etc/nginx/conf.d/bgpeer-fallback.conf"   # 上面那个小站点单独一份，不跟 bgpeer.conf 的几种写法搅在一起
 REALITY_FB_PORT   = 8444        # 本地 h2c：xray reality 入口解开后回落进来，nginx 按路径分给 reality-grpc² / reality-xhttp²
                                 # 用 TCP 不用 unix socket：nginx 异常退出留下的 .sock 会让它再也起不来（bind 98），443 跟着全断
+# naive Caddy 前置（2026-12-27 仓库主人批准）：SNI 分流布局下 naive 用单独子域名，
+# stream 把这个 SNI 转给本机 Caddy 内部 TLS 口，Caddy 按 CONNECT/普通访问分流到
+# sing-box naive 的本机 h2c 口 / 伪装站。配置与 unit 都是本脚本自己的名字，
+# 不碰机器上已有的 caddy 服务与 /etc/caddy/Caddyfile。
+CADDY_PORT        = 8446        # 本地 TLS：naive 子域名经 stream 分流进来（续 8443/8444/8445 的序列）
+CADDY_CONF        = BGP_DIR + "/naive-caddy.Caddyfile"   # 本脚本的 Caddy 配置（root-only 目录里）
+CADDY_MARK        = BGP_DIR + "/naive-caddy.json"        # 所有权标记：caddy 二进制是不是本脚本装的
+CADDY_SVC         = "xy-caddy"                           # 本脚本的 systemd 服务名
+CADDY_UNIT        = f"/etc/systemd/system/{CADDY_SVC}.service"
 
 # 屏蔽中国域名/IP 功能拆到独立文件 cn-block.py，方便单独维护；主脚本只负责拉取+调用。
 CNBLOCK_FILE   = BGP_DIR + "/cnblock.json"       # cn-block.py 存的状态（这里只读它判断是否已开启）
@@ -591,7 +600,8 @@ _ACME_RELOAD_HOOK = (" --reloadcmd '"
                      "systemctl restart sing-box 2>/dev/null; "
                      "systemctl restart xray 2>/dev/null; "
                      "systemctl restart xy-sub 2>/dev/null; "
-                     "systemctl try-restart AdGuardHome 2>/dev/null; true'")
+                     "systemctl try-restart AdGuardHome 2>/dev/null; "
+                     "systemctl try-restart xy-caddy 2>/dev/null; true'")
 
 _ACME_HOOK_DONE = False          # 一次运行里只补一次：ensure_acme 每个协议都会调一遍
 
@@ -2399,7 +2409,10 @@ def sb_tuic(port, tag):
     uid = new_uuid(); pw = new_pw(); crt, key, insec = ensure_acme()
     # 有域名真证书就上 UDP 443（仓库主人 10/23）：同一个域名 TCP 443 是网站、UDP 443 是 h3，跟真网站开 HTTP/3 一模一样；
     # 运营商对 UDP 443 基本放行（YouTube / 谷歌的 QUIC 都走这），随机高端口的 UDP 在 4G 下最容易被限速丢包
-    if G.get("domain") and not insec and _udp443_ok():
+    # UDP 443 与 naive-quic 的仲裁见 _udp443_arbitrate：同装 tuic 优先、
+    # 增量添加已装的优先；没仲裁过（老调用方）保持原行为
+    if G.get("domain") and not insec and G.get("udp443_for", "tuic") == "tuic" \
+            and _udp443_ok():
         port = 443
     ib = {"type": "tuic", "tag": tag, "listen": "::", "listen_port": port,
           "users": [{"uuid": uid, "password": pw}], "congestion_control": "bbr",
@@ -2555,15 +2568,359 @@ def sb_socks5(port, tag):
     lk = f"socks://{ui}@{G['host']}:{port}#{tag}"
     return ib, lk
 
+# ── naive Caddy 前置（2026-12-27 仓库主人批准「按 Caddy 前置方案开 PR」）──────
+# 只有 SNI 分流布局才做：naive 单独一个子域名，nginx stream 按 SNI 把它转给本机
+# Caddy 的内部 TLS 口（CADDY_PORT），Caddy 终止 TLS 后按请求分流——带
+# Proxy-Authorization + Padding 的 CONNECT 反代到 sing-box naive 的本机 h2c 口
+# （127.0.0.1、无 TLS，鉴权仍由 sing-box 的 users 做），普通浏览器访问给伪装站。
+# naive-quic 不走 Caddy：UDP 443 空闲直绑、被占退随机口（与 tuic 的仲裁见
+# _udp443_arbitrate）。其他布局 / 证书盖不住子域名 / 机器上有别人装的 caddy 时，
+# naive 照旧随机端口直连，屏上一行说清原因，不硬上。
+# 子域名不存 state：从 sing-box 配置反推（udp 入站 tls.server_name 就是它，
+# tcp 入站听 127.0.0.1 就是前置形态），增删后 nginx/Caddy 都照配置重建。
+
+def _naive_host_candidates(domain):
+    """naive 子域名候选，按与现有泛域名路径对齐的顺序：naive.<安装域名> 先
+       （菜单 15 升级 *.安装域名、换域名固定签 *.新域名，都盖得住它），
+       naive.<根域名> 次之（证书域名填的是根域名时 *.根域名 盖得住）。"""
+    dom = (domain or "").lower().strip(".")
+    if not dom:
+        return []
+    out = []
+    for base in (dom, _root_domain(dom)):
+        h = f"naive.{base}"
+        if h != dom and h not in out:
+            out.append(h)
+    return out
+
+def _caddy_external():
+    """机器上有没有【不是本脚本装的】caddy：二进制在、但没有本脚本的所有权标记，
+       也没有本脚本的 unit —— 那是用户自己的，不覆盖、不共用，前置放弃。
+       本脚本 apt 装的 caddy 会写 CADDY_MARK，删 naive 只停自有服务、不卸包，
+       以后加回来靠标记认得出还是自己的。"""
+    if os.path.exists(CADDY_MARK) or os.path.exists(CADDY_UNIT):
+        return False
+    return bool(have("caddy")) or os.path.exists("/etc/caddy/Caddyfile")
+
+def _naive_front_host():
+    """这次装 naive 能不能上 Caddy 前置 → (子域名, "") 或 ("", 回退原因)。
+       判据全是现查的：布局、证书 SAN 覆盖、外部 caddy、内部口占用。"""
+    if _443_layout(G) != "split":
+        return "", "当前不是 SNI 分流布局，naive 走随机端口直连（不上 443）"
+    if _caddy_external():
+        return "", "机器上已有不是本脚本装的 caddy，不覆盖它，naive 走随机端口直连"
+    if not port_free(CADDY_PORT) and not os.path.exists(CADDY_UNIT):
+        return "", f"本机 {CADDY_PORT} 端口被占，naive 走随机端口直连"
+    names = cert_names()
+    avoid = {G["domain"].lower(), (G.get("sni") or "").lower(),
+             (G.get("sni_xr") or "").lower()}
+    for h in _naive_host_candidates(G["domain"]):
+        if h not in avoid and _name_covers(names, h):
+            return h, ""
+    cands = " / ".join(_naive_host_candidates(G["domain"]))
+    return "", (f"现有证书盖不住 naive 子域名（{cands}），naive 走随机端口直连；"
+                "想上 443 前置，先到面板『15 域名证书管理』升级泛域名证书，"
+                "再删掉 naive 重新添加")
+
+def _caddy_ensure_binary():
+    """确保 caddy 二进制在：没有就 apt 装发行版包（只用 CONNECT matcher / h2c
+       反代 / file_server 这些老语法，发行版版本够用，安全更新跟系统走）。
+       装完停掉包自带的 caddy 服务（它会听 80/443），只跑本脚本的 xy-caddy；
+       写所有权标记，卸载/重装靠它区分是不是本脚本装的。"""
+    if have("caddy"):
+        return True
+    sh("apt-get update -y", check=False)
+    sh("DEBIAN_FRONTEND=noninteractive apt-get install -y caddy", check=False)
+    if not have("caddy"):
+        return False
+    sh("systemctl disable --now caddy", check=False)   # 包自带服务不跑，443/80 不归它
+    try:
+        os.makedirs(BGP_DIR, exist_ok=True)
+        json.dump({"installed_by": "nodekit"}, open(CADDY_MARK, "w"))
+        os.chmod(CADDY_MARK, 0o600)
+    except OSError:
+        pass
+    return True
+
+def _caddyfile_text(host, tcp_port):
+    """本脚本的 Caddy 配置：只听本机内部口、终止 TLS（复用节点证书）、
+       CONNECT 转 naive h2c 口、其余给伪装站。admin 关（不占 2019，改配置靠重启），
+       auto_https 关（不自己申请证书、不占 80/443），只开 h1/h2（不开 h3，
+       不在本机口上再起一个 QUIC 监听）。"""
+    return f"""{{
+    admin off
+    auto_https off
+    servers {{
+        protocols h1 h2
+    }}
+}}
+https://{host}:{CADDY_PORT} {{
+    bind 127.0.0.1
+    tls {ACME_CRT} {ACME_KEY}
+    header -Server
+    @naive {{
+        method CONNECT
+        header Proxy-Authorization *
+        header Padding *
+    }}
+    handle @naive {{
+        reverse_proxy h2c://127.0.0.1:{tcp_port} {{
+            header_up Proxy-Authorization {{header.Proxy-Authorization}}
+            header_up Padding {{header.Padding}}
+            flush_interval -1
+            transport http {{
+                versions h2c
+                compression off
+            }}
+        }}
+    }}
+    handle {{
+        root * {WEBROOT}
+        try_files {{path}} {{path}}/index.html =404
+        file_server
+    }}
+}}
+"""
+
+def _caddy_unit_text():
+    # root 跑：要读节点证书私钥（/etc/ssl/sb，root-only），跟 sing-box/nginx master 一个口径
+    return f"""[Unit]
+Description=Naive front (Caddy)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart={shutil.which("caddy") or "/usr/bin/caddy"} run --config {CADDY_CONF} --adapter caddyfile
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+def _caddy_naive_prepare(host, tcp_port):
+    """把 Caddy 前置装好并起起来 → True/False。写配置前先 caddy validate，
+       校验不过 / 起不来都返回 False，调用方退回 naive 直连，不留半成品。"""
+    if not _caddy_ensure_binary():
+        print("  ⚠ caddy 装不上，naive 走随机端口直连")
+        return False
+    try:
+        os.makedirs(BGP_DIR, exist_ok=True)
+        open(CADDY_CONF, "w").write(_caddyfile_text(host, tcp_port))
+        os.chmod(CADDY_CONF, 0o600)
+        open(CADDY_UNIT, "w").write(_caddy_unit_text())
+    except OSError as e:
+        print(f"  ⚠ Caddy 配置写不进去（{e}），naive 走随机端口直连")
+        return False
+    chk = subprocess.run(f"caddy validate --config {CADDY_CONF} --adapter caddyfile",
+                         shell=True, text=True, capture_output=True)
+    if chk.returncode:
+        print("  ⚠ Caddy 配置校验没过，naive 走随机端口直连：\n   " +
+              ((chk.stderr or chk.stdout).strip().replace("\n", "\n   ")))
+        return False
+    sh("systemctl daemon-reload", check=False)
+    sh(f"systemctl enable {CADDY_SVC}", check=False)
+    sh(f"systemctl restart {CADDY_SVC}", check=False)
+    ok = subprocess.run(["systemctl", "is-active", "--quiet", CADDY_SVC],
+                        capture_output=True).returncode == 0
+    if not ok:
+        print(f"  ⚠ {CADDY_SVC} 没起起来，naive 走随机端口直连"
+              f"（journalctl -u {CADDY_SVC} 看原因）")
+    return ok
+
+def _naive_front_from_cfg():
+    """从 sing-box 当前配置反推 naive 前置形态 → {"host","tcp_port","udp_port"} 或 None。
+       tcp 入站听 127.0.0.1 + network tcp = 前置；子域名在 udp 入站的 tls.server_name。
+       老直连 naive（:: 双听）返回 None，已装机器不自动迁移天然满足。"""
+    tcp_port = udp_port = host = ""
+    for ib in _load_core_cfg("sb")[1]:
+        if ib.get("type") != "naive":
+            continue
+        if str(ib.get("listen", "")) == "127.0.0.1" and ib.get("network") == "tcp":
+            tcp_port = _cfg_port(ib)
+        elif ib.get("network") == "udp":
+            udp_port = _cfg_port(ib)
+            host = ((ib.get("tls") or {}).get("server_name") or "").lower()
+    if tcp_port and host:
+        return {"host": host, "tcp_port": tcp_port, "udp_port": udp_port}
+    return None
+
+def _caddy_naive_cleanup():
+    """停掉并删掉本脚本的 Caddy 前置（服务+配置），caddy 包和所有权标记留着。
+       没有自有 unit/配置时什么都不做，返回清了没有。"""
+    if not (os.path.exists(CADDY_UNIT) or os.path.exists(CADDY_CONF)):
+        return False
+    sh(f"systemctl disable --now {CADDY_SVC}", check=False)
+    for p in (CADDY_UNIT, CADDY_CONF):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    sh("systemctl daemon-reload", check=False)
+    return True
+
+def _caddy_naive_sync():
+    """按 sing-box 当前配置同步 Caddy 前置：有前置入站就保证配置对、服务在跑；
+       没有就清掉自有服务/配置。增删协议、换域名后跟 nginx 一起调。
+       返回屏上一行或 ""。失败只警告不抛——节点配置已经落盘，别把增删拖垮。"""
+    front = _naive_front_from_cfg()
+    if not front:
+        return "✔ naive 的 Caddy 前置已清理" if _caddy_naive_cleanup() else ""
+    if not have("caddy"):
+        return "⚠ naive 前置在配置里，但 caddy 二进制不在了，naive-tcp 暂时连不上（删掉 naive 重新添加可恢复）"
+    want = _caddyfile_text(front["host"], front["tcp_port"])
+    try:
+        cur = open(CADDY_CONF).read()
+    except OSError:
+        cur = ""
+    active = subprocess.run(["systemctl", "is-active", "--quiet", CADDY_SVC],
+                            capture_output=True).returncode == 0
+    if cur == want and active and os.path.exists(CADDY_UNIT):
+        return ""
+    if _caddy_naive_prepare(front["host"], front["tcp_port"]):
+        return f"✔ naive Caddy 前置已同步（{front['host']} → 443）"
+    return "⚠ naive Caddy 前置同步失败，naive-tcp 可能连不上（naive-quic 不受影响）"
+
+def _td_naive(plan=False):
+    """删 naive：清 Caddy 前置（自有服务+配置）。判据是自有 unit/配置在不在，
+       不看布局——split 机器上删一个历史直连 naive，不该去动不存在的 Caddy。"""
+    if not (os.path.exists(CADDY_UNIT) or os.path.exists(CADDY_CONF)):
+        return ""
+    if plan:
+        return "naive 的 Caddy 前置（自有服务 + 配置；caddy 包留着）"
+    return "已清掉 naive 的 Caddy 前置" if _caddy_naive_cleanup() else ""
+
+def _cf_saved_token():
+    """acme.sh 里存着的 Cloudflare API Token（只给调 CF API 加 DNS 记录用，
+       只发给 api.cloudflare.com，绝不打印/落日志）。旧式 Global Key 不算。"""
+    for c in (os.path.expanduser("~/.acme.sh/account.conf"), "/root/.acme.sh/account.conf"):
+        try:
+            m = re.search(r"(?m)^SAVED_CF_Token=['\"]?([^'\"\n]+)", open(c).read())
+        except OSError:
+            continue
+        if m:
+            return m.group(1).strip()
+    return os.environ.get("CF_Token", "").strip()
+
+def _cf_api(token, method, path, data=None):
+    """Cloudflare API 一次调用 → result 或 None。令牌只进 Authorization 头。"""
+    req = urllib.request.Request(
+        "https://api.cloudflare.com/client/v4" + path,
+        data=json.dumps(data).encode() if data is not None else None,
+        method=method,
+        headers={"Authorization": f"Bearer {token}",
+                 "Content-Type": "application/json", "User-Agent": HTTP_UA})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            body = json.loads(r.read().decode())
+        return body.get("result") if body.get("success") else None
+    except Exception:
+        return None
+
+def _naive_dns_ensure(host):
+    """naive 子域名的 A/AAAA 记录：已解析到本机就不动；有可用 CF 令牌就自动加
+       （灰云，先查 zone 覆盖、查同名记录，令牌管不到这个 zone 就不硬用）；
+       没有就屏上给出手动添加的明确步骤。"""
+    ip4, ip6 = public_ip(), _global_ipv6()
+    try:
+        got = {x[4][0].split("%")[0] for x in socket.getaddrinfo(host, None)}
+    except Exception:
+        got = set()
+    if ip4 and ip4 in got and (not ip6 or ip6 in got):
+        return
+    token = _cf_saved_token()
+    zone = _root_domain(host)
+    done = []
+    if token:
+        zones = _cf_api(token, "GET", f"/zones?name={zone}") or []
+        zid = zones[0]["id"] if zones and zones[0].get("name") == zone else ""
+        if zid:
+            for rtype, ip in (("A", ip4), ("AAAA", ip6)):
+                if not ip or ip in got:
+                    continue
+                recs = _cf_api(token, "GET",
+                               f"/zones/{zid}/dns_records?type={rtype}&name={host}") or []
+                rec = {"type": rtype, "name": host, "content": ip,
+                       "ttl": 1, "proxied": False}
+                if recs:
+                    ok = _cf_api(token, "PUT",
+                                 f"/zones/{zid}/dns_records/{recs[0]['id']}", rec)
+                else:
+                    ok = _cf_api(token, "POST", f"/zones/{zid}/dns_records", rec)
+                if ok:
+                    done.append(rtype)
+    if done:
+        print(f"  ✔ 已在 Cloudflare 加好 {host} 的 {'/'.join(done)} 记录（灰云）")
+        if (ip4 and ip4 not in got and "A" not in done) or \
+           (ip6 and ip6 not in got and "AAAA" not in done):
+            print(f"  ⚠ {host} 还有记录没加上，下面手动补齐")
+        else:
+            return
+    print(f"  ⚠ {host} 还没解析到本机，naive 节点要等记录生效才能连。手动添加：")
+    print(f"    ① dash.cloudflare.com → 域名 {zone} → DNS → 添加记录")
+    if ip4:
+        print(f"    ② 类型 A，名称 {host[:-(len(zone) + 1)] or '@'}，IPv4 地址 {ip4}，代理状态选「仅 DNS」（灰云）")
+    if ip6:
+        print(f"    ③ 类型 AAAA，名称同上，IPv6 地址 {ip6}，同样灰云")
+
+def _udp443_owner_cfg():
+    """现有 sing-box 配置里谁占着 UDP 443 → 协议名或 ""（tuic / naive-quic）。"""
+    for ib in _load_core_cfg("sb")[1]:
+        if _cfg_port(ib) != 443:
+            continue
+        t = ib.get("type")
+        if t == "tuic" or (t == "naive" and ib.get("network") == "udp"):
+            return "tuic" if t == "tuic" else "naive"
+    return ""
+
+def _udp443_arbitrate(sb_names, keep_existing=False):
+    """UDP 443 归谁 → 写进 G["udp443_for"]（tuic / naive / ""），builder 照此 claim。
+       tuic 有域名就上 UDP 443 是老行为、naive 是后加的手动项：同装时 tuic 优先，
+       naive-quic 退随机口；增量添加时已装的那个优先（已装不迁移），
+       新加的退随机口。没有仲裁时两个入站会同绑 UDP 443，sing-box 起不来。"""
+    owner = _udp443_owner_cfg() if keep_existing else ""
+    if owner:
+        G["udp443_for"] = owner
+    elif "tuic" in sb_names:
+        G["udp443_for"] = "tuic"
+    elif "naive" in sb_names:
+        G["udp443_for"] = "naive"
+    else:
+        G["udp443_for"] = ""
+    return G["udp443_for"]
+
 def sb_naive(port, tag):
     # naive 客户端按 Chrome 的规矩校验证书，自签基本连不上——没域名时不出现在选择里
-    # （注册表 domain_only，仓库主人 2026-12-27 定）。入站不写 network = TCP+UDP 双听
-    # 同一端口：TCP 是 HTTP/2、UDP 是 QUIC(HTTP/3)，一个入站出两个节点共用账号。
-    # 节点名 naive-tcp / naive-quic（仓库主人 2026-12-27 定：TCP 那个也要带后缀，跟 quic 对称）
+    # （注册表 domain_only，仓库主人 2026-12-27 定）。
+    # 节点名 naive-tcp / naive-quic（仓库主人同日定：TCP 那个也要带后缀，跟 quic 对称）。
+    # SNI 分流布局 + 证书盖得住子域名 → Caddy 前置（见 _naive_front_host）：
+    #   tcp 入站只听 127.0.0.1 的 port（h2c 明文，Caddy 反代进来），对外 443；
+    #   udp 入站听 :: 的 443（仲裁归 naive 时）或随机口，带证书直连。
+    # 其余情况照旧：一个入站不写 network = TCP+UDP 双听同一随机端口。
     user = "u" + secrets.token_hex(2); pw = new_pw()
     crt, key, insec = ensure_acme()
+    users = [{"username": user, "password": pw}]
+    host, why = _naive_front_host()
+    if host and _caddy_naive_prepare(host, port):
+        _naive_dns_ensure(host)
+        udp_port = 443 if G.get("udp443_for") == "naive" and _udp443_ok() \
+            else next_port("udp")
+        print(f"  naive 前置：{host}:443（Caddy 分流，浏览器访问是伪装站）；"
+              f"naive-quic 走 UDP {udp_port}")
+        tcp_ib = {"type": "naive", "tag": tag, "listen": "127.0.0.1",
+                  "listen_port": port, "network": "tcp", "users": users}
+        udp_ib = {"type": "naive", "tag": tag + "-quic", "listen": "::",
+                  "listen_port": udp_port, "network": "udp", "users": users,
+                  "tls": {"enabled": True, "server_name": host,
+                          "certificate_path": crt, "key_path": key}}
+        lk = [f"naive+https://{user}:{pw}@{host}:443?sni={host}#{tag}-tcp",
+              f"naive+quic://{user}:{pw}@{host}:{udp_port}?sni={host}#{tag}-quic"]
+        return [tcp_ib, udp_ib], lk
+    if why:
+        print(f"  提示：{why}")
     ib = {"type": "naive", "tag": tag, "listen": "::", "listen_port": port,
-          "users": [{"username": user, "password": pw}],
+          "users": users,
           "tls": {"enabled": True, "server_name": tls_host(),
                   "certificate_path": crt, "key_path": key}}
     lk = [f"naive+https://{user}:{pw}@{tls_host()}:{port}?sni={tls_host()}#{tag}-tcp",
@@ -2839,7 +3196,8 @@ SB = {
     # naive 2026-12-27 启用（两大核心客户端都支持了）：没域名不出现、手动勾才装，
     # 一个入站 TCP+UDP 双听，出 naive-tcp / naive-quic 两个节点。
     "naive":             PROTO(sb_naive, cert=True, tcp_udp=True,
-                               domain_only=True, no_default=True),
+                               domain_only=True, no_default=True,
+                               teardown=_td_naive),
 }
 # 备用（以后想加回，取消注释挪进上面的 SB，按上面的清单据实填标志位）：
 #   vless-vision、trojan：仓库主人 10/29 点头停用——两台机器上这几个先被单独封端口（DMIT 后来整个 IP 的 TCP 被封）。
@@ -3395,7 +3753,8 @@ def _443_summary(scheme, domain, sb_names, xr_names):
     has_ws = proto_flag("ws_front", sb_names, xr_names)
     if scheme == "split":
         site = "网站/ws" if has_ws else "网站"
-        return f"SNI分流（reality+{site} 全在 443，nginx stream 分流；最强抗封锁）"
+        tail = "；naive 经 Caddy 前置进 443（证书需盖住其子域名）" if "naive" in sb_names else ""
+        return f"SNI分流（reality+{site} 全在 443，nginx stream 分流；最强抗封锁{tail}）"
     if scheme == "nginx":
         return "nginx前置（ws类走443）" if has_ws else "nginx前置（伪装站走443）"
     if scheme == "reality443":
@@ -3531,6 +3890,13 @@ def _add_443_plan(layout, domain, have_sb, have_xr, pick_sb, pick_xr,
             notes.append(("warn", f"新加的 ws 类（{names}）将走自己端口直连 TLS，"
                                   "想要 ws 进 443 需全部重装"
                                   "选 SNI 分流或 nginx 前置"))
+    if "naive" in pick_sb:
+        if layout == "split":
+            notes.append(("info", "新加的 naive 将经 Caddy 前置进 443（单独子域名，"
+                                  "证书盖不住子域名时走随机端口直连，执行时会说明）"))
+        else:
+            notes.append(("info", "新加的 naive 走随机端口直连：当前布局不是 SNI 分流，"
+                                  "naive 不上 443；想上 443 前置要全部重装选 SNI 分流"))
     return pinned, notes
 
 def _del_443_notes(layout, domain, have_sb, have_xr, del_sb, del_xr, owner443=None):
@@ -3558,6 +3924,9 @@ def _del_443_notes(layout, domain, have_sb, have_xr, del_sb, del_xr, owner443=No
                                   "以后加回 ws 会自动挂回 443 后面"))
     elif layout == "front" and del_ws and not left_ws:
         notes.append(("info", "ws 删光后伪装站仍在 443；以后加回 ws 会自动挂回 443 后面"))
+    if "naive" in del_sb and layout == "split":
+        notes.append(("info", "naive 删掉后其子域名不再进 443 分流；"
+                              "以后加回 naive 会按当前布局重新启用 Caddy 前置"))
     return notes
 
 def _print_443_notes(notes, indent="  "):
@@ -3603,7 +3972,9 @@ def build(table, names, pinned=None, dup=None, mark=""):
                  mark 区分（sing-box=¹ / xray=²），避免客户端订阅重名报错；比 -xray 后缀短，
                  手机上也显示得下。"""
     pairs = build_pairs(table, names, pinned, dup, mark)
-    return [ib for ib, _ in pairs], [lk for _, lks in pairs for lk in lks]
+    # builder 可返回多个入站（naive 前置 tcp+udp 两条），摊平成一列
+    return ([x for ib, _ in pairs for x in (ib if isinstance(ib, list) else [ib])],
+            [lk for _, lks in pairs for lk in lks])
 
 # ============================================================================ 订阅
 # YAML 标量：除了真数字和这两个布尔字面量，字符串一律加引号。
@@ -6899,8 +7270,14 @@ def _privdns_addrs(links, name=""):
             return srv[0], list(dict.fromkeys(str(ipaddress.ip_address(s)) for s in srv))
         except ValueError:
             return "", []
-    dom = srv[0]
-    if len(srv) != 1 or (name and (not name.endswith("." + _root_domain(dom)) or name == dom)):
+    # naive 前置的链接地址是单独子域名（naive.<域名> / naive.<根域名>），
+    # 其余节点是安装域名——两个地址同属一个根域名时照样能藏：换名只换服务器
+    # 地址，naive 的 sni 仍是子域名，正是 SNI 分流认的那个名字。
+    dom = next((x for x in srv if not x.startswith("naive.")), srv[0])
+    extra = [x for x in srv if x != dom]
+    if any(x not in (f"naive.{dom}", f"naive.{_root_domain(dom)}") for x in extra):
+        return "", []
+    if name and (not name.endswith("." + _root_domain(dom)) or name == dom):
         return "", []
     try:
         ips = sorted({str(ipaddress.ip_address(x[4][0].split("%")[0])) for x in socket.getaddrinfo(dom, None)})
@@ -7385,8 +7762,14 @@ def _fw_wanted():
             t = ib.get("type")
             if t in ("hysteria2", "hysteria", "tuic"):
                 add(ib.get("listen_port"), "udp")      # hy2 端口跳跃靠 PREROUTING DNAT，过滤时已是真实端口
-            elif t in ("shadowsocks", "naive"):   # naive TCP+UDP 双听，两边都放行
-                add(ib.get("listen_port"), "tcp"); add(ib.get("listen_port"), "udp")
+            elif t in ("shadowsocks", "naive"):
+                # 老直连 naive 不写 network = TCP+UDP 双听，两边都放行；
+                # 前置形态写明 network：udp 入站只放 UDP（tcp 内部口听 127 上面已跳过）
+                net = ib.get("network")
+                if net != "udp":
+                    add(ib.get("listen_port"), "tcp")
+                if net != "tcp":
+                    add(ib.get("listen_port"), "udp")
             else:
                 add(ib.get("listen_port"), "tcp")
     except Exception:
@@ -7523,6 +7906,41 @@ def fw_sync(quiet=False):
     """节点 / 订阅 / 伪装站实际在用的端口全部放行（见 _fw_wanted）。"""
     return fw_allow(_fw_wanted(), quiet)
 
+def fw_remove(gone):
+    """把 gone={(端口, tcp/udp)} 里【本脚本加的】放行规则撤掉（删协议时用）。
+       只撤带 FW_TAG 标记的：ufw 看规则注释、iptables 看 comment；firewalld 的
+       端口没有标记，只能按端口撤——调用方传的是「删完没人再用」的差集，
+       还被别的节点用的端口不会进这个集合。返回撤了几个。"""
+    if not gone:
+        return 0
+    removed, kind = 0, ""
+    ufw = sh("ufw status", check=False) if have("ufw") else ""
+    if "Status: active" in (ufw or ""):
+        kind = "ufw"
+        for p, proto in sorted(gone):
+            if re.search(rf"(?m)^{p}/{proto}\s+ALLOW\b.*{FW_TAG}", ufw):
+                sh(f"ufw delete allow {p}/{proto}", check=False); removed += 1
+    elif have("firewall-cmd") and (sh("firewall-cmd --state", check=False) or "").strip() == "running":
+        kind = "firewalld"
+        cur = (sh("firewall-cmd --permanent --list-ports", check=False) or "").split()
+        for p, proto in sorted(gone):
+            if f"{p}/{proto}" in cur:
+                sh(f"firewall-cmd --remove-port={p}/{proto}", check=False)
+                sh(f"firewall-cmd --permanent --remove-port={p}/{proto}", check=False)
+                removed += 1
+    elif have("iptables") and _ipt_catchall():
+        kind = "iptables"
+        for p, proto in sorted(gone):
+            rule = f"-p {proto} --dport {p} -m comment --comment {FW_TAG} -j ACCEPT"
+            if subprocess.run(f"iptables -C INPUT {rule}", shell=True,
+                              capture_output=True).returncode == 0:
+                sh(f"iptables -D INPUT {rule}", check=False); removed += 1
+        if removed and have("netfilter-persistent"):
+            sh("netfilter-persistent save", check=False)
+    if removed:
+        print(f"  ✔ 本机防火墙（{kind}）已撤掉 {removed} 个不再用的放行端口")
+    return removed
+
 def _write_core_cfg(name, binpath, path, cfg):
     """写核心配置：先写临时文件、校验通过才原子替换，旧配置绝不先被截断。
        以前是 json.dump 直接往正式文件写、再 core_check，校验不过时旧配置
@@ -7547,13 +7965,14 @@ def _snapshot_install():
        run() 里任何一步失败就靠它回滚（见 _rollback_install）。"""
     snap = {"files": {}, "active": {}}
     for path in (f"{SB_DIR}/config.json", f"{XRAY_DIR}/config.json",
-                 STATE_FILE, NODE_FILE, NGINX_CONF, NGINX_STREAM_CONF):
+                 STATE_FILE, NODE_FILE, NGINX_CONF, NGINX_STREAM_CONF,
+                 CADDY_CONF, CADDY_UNIT):
         try:
             with open(path, "rb") as f:
                 snap["files"][path] = f.read()
         except OSError:
             snap["files"][path] = None
-    for name in ("sing-box", "xray"):
+    for name in ("sing-box", "xray", CADDY_SVC):
         try:
             snap["active"][name] = subprocess.run(
                 ["systemctl", "is-active", "--quiet", name],
@@ -7579,7 +7998,8 @@ def _rollback_install(snap):
         except OSError:
             pass
     for name, path in (("sing-box", f"{SB_DIR}/config.json"),
-                       ("xray", f"{XRAY_DIR}/config.json")):
+                       ("xray", f"{XRAY_DIR}/config.json"),
+                       (CADDY_SVC, CADDY_UNIT)):
         try:
             if snap["active"].get(name):
                 sh(f"systemctl restart {name}", check=False)
@@ -7589,6 +8009,7 @@ def _rollback_install(snap):
                 sh(f"systemctl stop {name}", check=False)
         except Exception:
             pass
+    sh("systemctl daemon-reload", check=False)   # xy-caddy 的 unit 可能刚被恢复/删掉
     try:
         _hy2_hop_heal()          # 跳跃 DNAT 可能已指到新端口，按恢复后的配置重新指一次
     except Exception:
@@ -7680,6 +8101,7 @@ def _run_install(sb_names, xr_names):
             ensure_nginx(); write_nginx_acme_stub()     # 先起 80 供 webroot 签证书
     all_links = []
 
+    _udp443_arbitrate(sb_names)   # tuic / naive-quic 谁上 UDP 443（同装 tuic 优先）
     if sb_names:
         install_singbox()
         # pin 只给归属核心：同名协议两边都 pin 会一起抢 443
@@ -7716,6 +8138,11 @@ def _run_install(sb_names, xr_names):
     elif _nginx_front() and NGINX_WS:
         write_nginx_conf()                              # 收集完 ws 家族，写 443 伪装站+反代
     # reality 绑 443 时 nginx 只留 :80 acme stub（续期用），不写 443 块，443 归 reality
+    # naive Caddy 前置按最终配置对齐：重装去掉 naive / 换非分流布局时旧前置清掉，
+    # 前置形态时保证 Caddy 配置与新内部口一致（builder 已起过，这里是兜底同步）
+    _cmsg = _caddy_naive_sync()
+    if _cmsg:
+        print("  " + _cmsg)
 
     # 之前开过「屏蔽中国域名/IP」的话，重装重写了 config 会丢规则，这里自动重新注入
     if sb_names:
@@ -8968,7 +9395,7 @@ _NODE_OWNED = lambda: [CFG_FILE, SBOX_FILE, SR_FILE, SR_NODES_FILE, SR_MODE_FILE
                        HOST_FILE, STATE_FILE, TOKENS_FILE, LINKS_FILE, PEERS_FILE, CUSTPL_FILE, TPLSRC_FILE, BT_STATE,
                        SUBPORT_FILE, CNBLOCK_FILE, CN_BLOCK_LOCAL, SELFDNS_FLAG, PRIVDNS_FILE, GHRELAY_OFF,
                        GHRELAY_TOKEN_FILE, GHDL_RELAYS, NETPROFILE, CDN_DIR, CDN_STATE, CDN_PREF_FILE, CFG_AUTO_FILE,
-                       NODE_OP_PLAN, CERT_META]
+                       NODE_OP_PLAN, CERT_META, CADDY_CONF, CADDY_MARK]
 
 
 def _core_installed():
@@ -9092,7 +9519,7 @@ def _uninstall_core(keep_panel=False):
         print("  自建DNS 用的是节点证书，先卸它…")
         _run_module(ADGUARD_URL, ADGUARD_LOCAL, "remove --yes")
     cdn_svcs = [n["svc"] for n in _cdn_load() if n.get("svc")]   # 全部 CDN 套用节点服务
-    for svc in ["sing-box", "xray", "xy-sub", CDN_SVC] + cdn_svcs:
+    for svc in ["sing-box", "xray", "xy-sub", CDN_SVC, CADDY_SVC] + cdn_svcs:
         sh(f"systemctl disable --now {svc}", check=False)
         sh(f"rm -f /etc/systemd/system/{svc}.service", check=False)
     sh("systemctl daemon-reload", check=False)
@@ -9105,6 +9532,7 @@ def _uninstall_core(keep_panel=False):
     if os.path.exists(NGINX_CONF):                      # 移除本脚本的 nginx 前置块（不动用户其它站点）
         sh(f"rm -f {NGINX_CONF}", check=False)
     sh(f"rm -f {NGINX_FB_CONF}", check=False)           # trojan 回落用的本机伪装站
+    _caddy_naive_cleanup()                               # naive 前置的自有服务/配置（caddy 包留着）
     _nginxconf_remove_stream()                          # 撤掉 sni-split 加进 nginx.conf 的 stream 块
     sh(f"rm -f {NGINX_STREAM_CONF}", check=False)
     if have("nginx"):
@@ -10273,9 +10701,13 @@ def netprofile():
                 udp.add(p)
                 hy2 = hy2 or t == "hysteria2"
                 continue
+            if t == "naive" and ib.get("network") == "udp":
+                udp.add(p)                                    # naive 前置的 quic 入站只听 UDP
+                continue
             tcp.add(p)
             if t in ("shadowsocks", "naive") or (ib.get("streamSettings") or {}).get("network") == "xhttp":
-                udp.add(p)                                    # 同 _fw_wanted：ss/naive 两种都听，xhttp 能走 h3
+                if ib.get("network") != "tcp":                # naive 前置 tcp 内部口不占 UDP
+                    udp.add(p)                                # 同 _fw_wanted：ss/naive 两种都听，xhttp 能走 h3
     for n in _cdn_load():
         if isinstance(n.get("cf_port"), int):
             tcp.add(n["cf_port"])
@@ -10283,6 +10715,8 @@ def netprofile():
         tcp.add(int(open(SUBPORT_FILE).read().strip()))       # 直接读文件：sub_port() 没有时会现挑一个
     except (OSError, ValueError):
         pass
+    if _naive_front_from_cfg():
+        tcp.add(CADDY_PORT)                                   # naive 前置的 Caddy 内部口也保留
     for path in (NGINX_CONF, NGINX_FB_CONF, NGINX_STREAM_CONF):   # 443 / 80 之外还有本地 8443-8445
         try:
             tcp |= {int(m) for m in re.findall(r"(?m)^\s*listen\s+(?:\S*:)?(\d+)\b", open(path).read())}
@@ -13048,7 +13482,7 @@ def _name_covers(names, domain):
 
 def _cert_consumers():
     """吃 /etc/ssl/sb/acme.crt 的服务，换完证书要让它们重读。"""
-    return [n for n in ("nginx", "sing-box", "xray", "xy-sub", "AdGuardHome")
+    return [n for n in ("nginx", "sing-box", "xray", "xy-sub", "AdGuardHome", CADDY_SVC)
             if os.path.exists(f"/etc/systemd/system/{n}.service")
             or os.path.exists(f"/lib/systemd/system/{n}.service")]
 
@@ -13611,6 +14045,15 @@ def cert_clean_flow():
 #   现象还偏偏是「另外几个节点好好的」。所以带 security=reality 的链接只动 @host，
 #   query 一个字不碰；两个核心的配置里也整块跳过 reality 入站。
 
+def _naive_host_map(old, new):
+    """换域名时 naive 子域名的 old → new 对照（naive.<域名> 与 naive.<根域名> 两种）。"""
+    out = {}
+    for o, n in ((f"naive.{old}", f"naive.{new}"),
+                 (f"naive.{_root_domain(old)}", f"naive.{_root_domain(new)}")):
+        if o != n:
+            out[o.lower()] = n.lower()
+    return out
+
 def _relink_domain(link, old, new):
     """把一条分享链接里【属于本机域名】的地方换成 new。认不出来就原样返回。
 
@@ -13634,12 +14077,14 @@ def _relink_domain(link, old, new):
     except ValueError:
         return link
     netloc = P.netloc
-    if (P.hostname or "").lower() == old.lower():
+    _nmap = _naive_host_map(old, new)
+    _host_new = _nmap.get((P.hostname or "").lower())
+    if _host_new or (P.hostname or "").lower() == old.lower():
         # 只换主机名那一段：userinfo（uuid/密码，可能带 @ 和 :）和端口原样保留
         at = netloc.rfind("@")
         ui, hp = (netloc[:at + 1], netloc[at + 1:]) if at >= 0 else ("", netloc)
         i = hp.rfind(":")
-        netloc = ui + new + (hp[i:] if i >= 0 else "")
+        netloc = ui + (_host_new or new) + (hp[i:] if i >= 0 else "")
     query = P.query
     if "security=reality" not in query:                  # ← reality 的 sni 是借用站，不能动
         segs = []
@@ -13647,6 +14092,8 @@ def _relink_domain(link, old, new):
             k, eq, v = s.partition("=")
             if eq and urllib.parse.unquote(v) == old:
                 v = new                                  # 域名本身不含需要转义的字符
+            elif eq and urllib.parse.unquote(v).lower() in _nmap:
+                v = _nmap[urllib.parse.unquote(v).lower()]   # naive 子域名跟着换
             segs.append(k + eq + v)
         query = "&".join(segs)
     return urllib.parse.urlunsplit((P.scheme, netloc, P.path, query, P.fragment))
@@ -13671,6 +14118,10 @@ def _sb_set_domain(data, old, new):
             continue
         if tls.get("server_name") == old:
             tls["server_name"] = new; n += 1
+        elif (tls.get("server_name") or "").lower() in _naive_host_map(old, new):
+            # naive-quic 入站的 server_name 是子域名，跟着换（新证书 *.new 盖得住）
+            tls["server_name"] = _naive_host_map(old, new)[tls["server_name"].lower()]
+            n += 1
         tr = ib.get("transport") or {}
         h = tr.get("host")
         if h == old:                                     # httpupgrade：字符串
@@ -14090,6 +14541,21 @@ def cert_change_domain_apply(new, cf_token="", emby_keep=""):
     if _ed:
         print(f"  Emby 没动，照旧是 <子域>.{_ed}" + ("（新证书接着盖住它）" if emby_keep else "")
               + f"；{_ed} 的解析记录别删")
+    # naive 前置跟着新域名走：stream 分流条目与 Caddy 配置按新配置重建
+    # （子域名 DNS 记录要用户在新域名下补建，屏上提醒一句）
+    if _naive_front_from_cfg():
+        _st = {}
+        try:
+            _st = json.load(open(STATE_FILE))
+        except Exception:
+            pass
+        _restore_state_to_G(_st)
+        _msg = _nginx_sync_from_cfg()
+        if _msg:
+            print("  " + _msg)
+        _front = _naive_front_from_cfg()
+        if _front:
+            _naive_dns_ensure(_front["host"])
     restart_services(*svcs)
     return True
 
@@ -15064,6 +15530,7 @@ def _add_apply(st, pick_sb, pick_xr, have_sb, have_xr):
         _notes = [n for n in _notes if "绑回 443" not in n[1]] + \
                  [("warn", "443 刚被别的服务占走，新加的 reality 改走随机端口")]
     _print_443_notes(_notes)
+    _udp443_arbitrate(pick_sb, keep_existing=True)   # tuic / naive-quic 谁上 UDP 443
 
     # 同删除：一个核心失败【不能】把另一个核心已经装好的节点丢在半路——那样节点在
     # 服务器上跑着、订阅里却没有，客户端永远看不到它，而且毫无报错。失败只 break，
@@ -15086,18 +15553,17 @@ def _add_apply(st, pick_sb, pick_xr, have_sb, have_xr):
             ibs = cfg["inbounds"]
         if core == "sb":
             sb_fix_dns(cfg)                     # 新建的、老的都顺手补上（见 sb_fix_dns）
-        ins, lks = build(table, picks, pinned=pinned[core], dup=dup, mark=mark)
+        pairs = build_pairs(table, picks, pinned=pinned[core], dup=dup, mark=mark)
+        ins = [x for ib, _ in pairs for x in (ib if isinstance(ib, list) else [ib])]
         exist_tags = {ib.get("tag") for ib in ibs}
         add_ins, add_lks = [], []
-        for ib in ins:                          # tag 撞了就整组跳过，别把老节点顶掉
-            if ib.get("tag") in exist_tags:
-                print(f"  ⚠ {name}: 节点名 {ib.get('tag')} 与现有重名，跳过。")
+        for ib, lks in pairs:                   # 一组 = 一个协议（naive 前置两个入站）
+            grp = ib if isinstance(ib, list) else [ib]
+            if any(g.get("tag") in exist_tags for g in grp):
+                print(f"  ⚠ {name}: 节点名 {grp[0].get('tag')} 与现有重名，整组跳过。")
                 continue
-            add_ins.append(ib)
-            # 一入站可多链接（naive-tcp / naive-quic）：按节点名归组，tag-tcp / tag-quic
-            add_lks.extend(lk for lk in lks
-                           if _link_name(lk) in (ib.get("tag"), f"{ib.get('tag')}-tcp",
-                                                 f"{ib.get('tag')}-quic"))
+            add_ins.extend(grp)
+            add_lks.extend(lks)
         if not add_ins:
             _release_ports_for(ins)             # 重名跳过的，挑好的端口占位也松开
             continue
@@ -15214,14 +15680,17 @@ def _link_core_proto(u):
     return proto, core
 
 def _ib_proto(ib):
-    """inbound 的 tag → 协议名（去掉前缀和尾标）。"""
+    """inbound 的 tag → 协议名（去掉前缀和尾标）。
+       naive 前置是两个入站（tag / tag-quic），都归 naive，删/残留/后端识别才对得上。"""
     _, seg = _split_tag(ib.get("tag", ""))
-    return (seg or "").rstrip(_TAG_MARKS)
+    proto = (seg or "").rstrip(_TAG_MARKS)
+    return "naive" if proto in ("naive-tcp", "naive-quic") else proto
 
 def _nginx_backends_from_cfg():
     """两个核心配置里挂在 nginx 后面（监听 127.0.0.1）的入站 → (ws/xhttp 反代表, reality 分流表)。
        分流表只存在于正在用的配置里，增删一个协议后照着剩下的重建（仓库主人 10/22：要能一个一个加、一个一个删）。
        reality：sing-box tls.server_name / xray realitySettings.serverNames[0] → 本地端口；
+       naive 前置：tcp 入站听 127.0.0.1，子域名（udp 入站 tls.server_name）→ Caddy 内部口；
        ws：transport.path / wsSettings.path；xray xhttp：xhttpSettings.path（kind=xhttp，nginx 用 grpc_pass）。
        同一个借用域名只认第一个后端：nginx map 里重复的键 nginx -t 过不了。"""
     ws, stream, seen = [], [], set()
@@ -15231,6 +15700,12 @@ def _nginx_backends_from_cfg():
                 continue
             port = _cfg_port(ib)
             if not port:
+                continue
+            if core == "sb" and ib.get("type") == "naive" and ib.get("network") == "tcp":
+                front = _naive_front_from_cfg()
+                if front and front["host"] not in seen:
+                    seen.add(front["host"])
+                    stream.append({"sni": front["host"], "port": CADDY_PORT})
                 continue
             if core == "sb":
                 tls = ib.get("tls") or {}
@@ -15289,7 +15764,9 @@ def _nginx_sync_from_cfg():
         return "⚠ nginx 重建没通过校验，已退回原配置"
     nginx_reload()
     if split:
-        return f"✔ nginx 443 分流已按现有节点重建（{len(stream)} 个 reality、{len(ws)} 个 ws/xhttp）"
+        _cmsg = _caddy_naive_sync()      # naive 前置跟着配置走：删了清、还在保证在跑
+        return (f"✔ nginx 443 分流已按现有节点重建（{len(stream)} 个 SNI 后端、"
+                f"{len(ws)} 个 ws/xhttp）" + (f"；{_cmsg}" if _cmsg else ""))
     return f"✔ nginx 443 反代表已按现有节点重建（{len(ws)} 个 ws/xhttp）"
 
 def _nginx_rules_old(text):
@@ -15456,6 +15933,7 @@ def _del_apply(st, del_sb, del_xr, have_sb, have_xr):
     # 删之前先记下：要删的里面有没有挂在 nginx 后面的（删完配置里就查不到了）
     nginx_redo = bool((G.get("sni_split") or _nginx_front()) and
                       (_nginx_backed(del_sb, "sb") or _nginx_backed(del_xr, "xray")))
+    fw_before = _fw_wanted()     # 删完按差集撤本脚本加的放行规则（如 naive 的 UDP 443）
     removed, stale = [], []          # removed: 真摘掉的入站；stale: 配置里本来就没有的
     done = {"sb": [], "xray": []}    # 每个核心真正处理掉的协议
     failed = []
@@ -15571,6 +16049,7 @@ def _del_apply(st, del_sb, del_xr, have_sb, have_xr):
         json.dump(st, open(STATE_FILE, "w"), ensure_ascii=False, indent=2)
     except OSError:
         pass
+    fw_remove(fw_before - _fw_wanted())                  # 没人再用的端口撤掉放行规则
     netprofile_sync()                                    # 删掉的端口网络优化那边也放回去
 
     print("\n" + "=" * 60)
