@@ -2559,13 +2559,14 @@ def sb_naive(port, tag):
     # naive 客户端按 Chrome 的规矩校验证书，自签基本连不上——没域名时不出现在选择里
     # （注册表 domain_only，仓库主人 2026-12-27 定）。入站不写 network = TCP+UDP 双听
     # 同一端口：TCP 是 HTTP/2、UDP 是 QUIC(HTTP/3)，一个入站出两个节点共用账号。
+    # 节点名 naive-tcp / naive-quic（仓库主人 2026-12-27 定：TCP 那个也要带后缀，跟 quic 对称）
     user = "u" + secrets.token_hex(2); pw = new_pw()
     crt, key, insec = ensure_acme()
     ib = {"type": "naive", "tag": tag, "listen": "::", "listen_port": port,
           "users": [{"username": user, "password": pw}],
           "tls": {"enabled": True, "server_name": tls_host(),
                   "certificate_path": crt, "key_path": key}}
-    lk = [f"naive+https://{user}:{pw}@{tls_host()}:{port}?sni={tls_host()}#{tag}",
+    lk = [f"naive+https://{user}:{pw}@{tls_host()}:{port}?sni={tls_host()}#{tag}-tcp",
           f"naive+quic://{user}:{pw}@{tls_host()}:{port}?sni={tls_host()}#{tag}-quic"]
     return ib, lk
 
@@ -2836,7 +2837,7 @@ SB = {
     "anytls":            PROTO(sb_anytls, cert=True),
     "grpc-tls":          PROTO(sb_vless_grpc_tls, cert=True, ws_front=True),
     # naive 2026-12-27 启用（两大核心客户端都支持了）：没域名不出现、手动勾才装，
-    # 一个入站 TCP+UDP 双听，出 naive / naive-quic 两个节点。
+    # 一个入站 TCP+UDP 双听，出 naive-tcp / naive-quic 两个节点。
     "naive":             PROTO(sb_naive, cert=True, tcp_udp=True,
                                domain_only=True, no_default=True),
 }
@@ -3578,7 +3579,7 @@ def _tag(prefix, name):
 
 def build_pairs(table, names, pinned=None, dup=None, mark=""):
     """[(inbound, [分享链接…]), …]。builder 可以返回多条链接（naive 一个入站
-       出 naive / naive-quic 两个节点），增删时按入站配对、跳过重名要整组跳。"""
+       出 naive-tcp / naive-quic 两个节点），增删时按入站配对、跳过重名要整组跳。"""
     pinned = pinned or {}
     dup = dup or set()
     names = list(dict.fromkeys(names))           # 去重保序：--sb hy2,hy2 不至于生成两个同 tag inbound
@@ -3740,7 +3741,7 @@ def link_to_proxy(u):
         return d
     if sch in ("naive+https", "naive+quic"):
         # mihomo 1.19.36+ 才认 type: naive；udp 转发靠 udp-over-tcp（服务端 sing-box 认 UoT）
-        d = {"name": nm("naive"), "type": "naive", "server": host, "port": port,
+        d = {"name": _sep_name(nm("naive-tcp")), "type": "naive", "server": host, "port": port,
              "username": uq(P.username or ""), "password": uq(P.password or ""),
              "protocol": "quic" if sch == "naive+quic" else "https",
              "udp": "true", "udp-over-tcp": "true"}
@@ -4476,7 +4477,7 @@ def serve_sub(reset=False, renew_port=True):
 def proto_key(d):
     t = d.get("type")
     if t == "naive":
-        return "naive-quic" if d.get("protocol") == "quic" else "naive"
+        return "naive-quic" if d.get("protocol") == "quic" else "naive-tcp"
     if t in ("hysteria2", "tuic", "anytls", "trojan"):
         return t if t != "hysteria2" else "hy2"
     if t == "vmess":
@@ -4499,7 +4500,7 @@ PROTO_TO_SBTAG = {
     "vmess-ws": "🇺🇲 VMess_WS", "trojan": "🇺🇲 Trojan_TCP", "hy2": "🇺🇲 Hysteria2_TLS",
     "reality-vision": "🇺🇲 VLESS_Reality_Vision", "reality-grpc": "🇺🇲 VLESS_Reality_gPRC",
     "tuic": "🇺🇲 singbox_tuic", "anytls": "🇺🇲 AnyTLS", "vmess-httpupgrade": "🇺🇲 VMess_HTTPUpgrade_TLS",
-    "naive": "🇺🇲 NaiveProxy", "naive-quic": "🇺🇲 NaiveProxy_QUIC",
+    "naive-tcp": "🇺🇲 NaiveProxy_TCP", "naive-quic": "🇺🇲 NaiveProxy_QUIC",
     "vless-grpc": "🇺🇲 VLESS_gRPC_TLS",
 }
 
@@ -6518,12 +6519,15 @@ def _match_proto(body):
        长的先试——不然 trojan 会把 vless-ws 抢了、reality-vision 会把
        vless-reality-vision 抢了。历史旧名(vless-reality-*)也在匹配集里，
        认出来之后顺手换成现在的短名：老节点点一次『更新配置』就跟着变短，不用重装。"""
-    # naive-quic 是 naive 入站的第二个节点名（协议段就叫这个，不归一成 naive，
-    # 不然两个节点改名/规范化时会撞成一个）
-    for proto in sorted(set(SB) | set(XRAY) | set(_PROTO_ALIASES) | {"naive-quic"},
+    # naive-tcp / naive-quic 是 naive 入站的两个节点名（协议段就叫这个，不归一成 naive，
+    # 不然两个节点改名/规范化时会撞成一个）；老链接的 naive 段规范化成 naive-tcp
+    # （仓库主人 2026-12-27 定名），已装机器更新脚本刷新订阅就改名，不用重装。
+    # 注意别把 naive→naive-tcp 放进 _PROTO_ALIASES：那个表 CLI 也用，--sb naive 还得认。
+    for proto in sorted(set(SB) | set(XRAY) | set(_PROTO_ALIASES) | {"naive-tcp", "naive-quic"},
                         key=len, reverse=True):
         if body.endswith(proto):
-            return body[:-len(proto)], _PROTO_ALIASES.get(proto, proto)
+            canon = "naive-tcp" if proto == "naive" else _PROTO_ALIASES.get(proto, proto)
+            return body[:-len(proto)], canon
     return None, ""
 
 def _sep_name(nm):
@@ -15090,9 +15094,10 @@ def _add_apply(st, pick_sb, pick_xr, have_sb, have_xr):
                 print(f"  ⚠ {name}: 节点名 {ib.get('tag')} 与现有重名，跳过。")
                 continue
             add_ins.append(ib)
-            # 一入站可多链接（naive / naive-quic）：按节点名归组，tag 本身或 tag-quic
+            # 一入站可多链接（naive-tcp / naive-quic）：按节点名归组，tag-tcp / tag-quic
             add_lks.extend(lk for lk in lks
-                           if _link_name(lk) in (ib.get("tag"), f"{ib.get('tag')}-quic"))
+                           if _link_name(lk) in (ib.get("tag"), f"{ib.get('tag')}-tcp",
+                                                 f"{ib.get('tag')}-quic"))
         if not add_ins:
             _release_ports_for(ins)             # 重名跳过的，挑好的端口占位也松开
             continue
@@ -15204,7 +15209,7 @@ def _link_core_proto(u):
         return "", ""
     core = "sb" if seg.endswith("¹") else ("xray" if seg.endswith("²") else "")
     proto = seg.rstrip(_TAG_MARKS)
-    if proto == "naive-quic":            # naive 入站的第二个节点，删/加都按 naive 算
+    if proto in ("naive-tcp", "naive-quic"):   # naive 入站的两个节点，删/加都按 naive 算
         return "naive", core or "sb"
     return proto, core
 
