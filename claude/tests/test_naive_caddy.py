@@ -271,5 +271,124 @@ chk(n == 1 and any("ufw delete allow 443/udp" in c for c in sh_calls)
     and not any("8443" in c for c in sh_calls),
     "fw_remove 只撤带 bgpeer 标记的规则，用户自己的不动")
 
+# ── 私有解析四象限：server/sni/端口 ───────────────────────────────────
+from genericpath import exists as _exists
+m.os.path.exists = _exists              # 上面证书消费者测试删过它，恢复
+m.have = lambda n: n == "caddy"
+m.sh = lambda cmd, check=True, **k: sh_calls.append(cmd)
+# 私有名 abcdef1234.xyz456.example.com，证书 *.xyz456.example.com 同时盖住
+# 私有名与 naive.xyz456.example.com；安装域名 node.example.com。
+PRIV = "abcdef1234.xyz456.example.com"
+PRIV_NAIVE = "naive.xyz456.example.com"
+def set_priv(mode):
+    m.privdns_conf = lambda: {"mode": mode, "name": PRIV,
+                              "dns": "https://dns.zone.example/dns-query/xy123"}
+check_extra = []
+m._privdns_check = lambda name, dns, ips, extra=(): check_extra.append(extra) or ""
+ws_link = ("vless://uuid1" + AT + "node.example.com:443"
+           "?security=tls&sni=node.example.com&type=ws&host=node.example.com&path=/x#vless-ws")
+def naive_nodes(links):
+    _, ns = m.parse_nodes(m._privdns_apply([(links, None)]))
+    return [d for k, d in ns if d["type"] == "naive"]
+
+# ① 私有开 + 前置成功：隐藏子域名:443，存盘链接 server 仍是公网安装域名
+set_g(domain="node.example.com", host="node.example.com")
+set_priv("remote")
+m.cert_names = lambda path=None: ["node.example.com", "*.xyz456.example.com"]
+chk(m._naive_front_host()[0] == PRIV_NAIVE, "私有开：前置子域名进隐藏体系")
+ibs, lks = m.sb_naive(23462, "naive")
+chk(ibs[1]["tls"]["server_name"] == PRIV_NAIVE
+    and all(AT + "node.example.com:" in u and "sni=" + PRIV_NAIVE in u for u in lks),
+    "私有前置存盘链接：server=安装域名（单链接公网可连）、sni=隐藏子域名")
+ns = naive_nodes(lks + [ws_link])
+chk(len(ns) == 2 and all(d["server"] == PRIV_NAIVE and d["sni"] == PRIV_NAIVE
+                         and d["port"] == 443 for d in ns),
+    "① 私有开+前置：订阅 naive server/sni=隐藏子域名 port=443")
+chk(check_extra and check_extra[-1] == (PRIV_NAIVE,),
+    "私有校验一并问 naive 隐藏子域名")
+sb_ob = m.mihomo_to_sb_outbound("naive-tcp", ns[0])
+chk(sb_ob["server"] == PRIV_NAIVE and sb_ob["tls"]["server_name"] == PRIV_NAIVE
+    and sb_ob["server_port"] == 443, "① sing-box 出站 server/sni/端口一致")
+chk(m._PRIVDNS_LIVE.get(PRIV_NAIVE), "naive 子域名标了私有 DNS 来源（三格式 policy）")
+api_calls.clear()
+m._cf_saved_token = lambda: "tok"
+_real_dns_ensure(PRIV_NAIVE)
+chk(not api_calls, "私有子域名绝不写 Cloudflare 公网记录")
+
+# ② 私有开 + 回退直连（非分流）：隐藏节点域名 + 随机端口，跟其他协议一致
+set_g(domain="node.example.com", host="node.example.com", sni_split="")
+ib, lk = m.sb_naive(23463, "naive")
+ns = naive_nodes(lk + [ws_link])
+chk(len(ns) == 2 and all(d["server"] == PRIV and d["sni"] == PRIV
+                         and d["port"] == 23463 for d in ns),
+    "② 私有开+回退：订阅 naive server/sni=隐藏节点域名、随机端口")
+# 证书盖不住私有子域名时不许退回公开子域名
+set_g(domain="node.example.com", host="node.example.com")
+m.cert_names = lambda path=None: ["node.example.com", "*.example.com"]
+host, why = m._naive_front_host()
+chk(host == "" and "私有子域名" in why, "私有开+证书盖不住隐藏子域名 → 回退直连，不用公开子域名")
+
+# ③ 私有关 + 前置：公开子域名:443
+set_priv("off")
+set_g(domain="node.example.com", host="node.example.com")
+m.cert_names = lambda path=None: ["node.example.com", "*.example.com"]
+ibs, lks = m.sb_naive(23464, "naive")
+ns = naive_nodes(lks + [ws_link])
+chk(len(ns) == 2 and all(d["server"] == "naive.example.com"
+                         and d["sni"] == "naive.example.com" and d["port"] == 443
+                         for d in ns),
+    "③ 私有关+前置：订阅 naive server/sni=公开子域名 port=443")
+
+# ④ 私有关 + 回退：安装域名 + 随机端口
+set_g(domain="node.example.com", host="node.example.com", sni_split="")
+ib, lk = m.sb_naive(23465, "naive")
+ns = naive_nodes(lk + [ws_link])
+chk(len(ns) == 2 and all(d["server"] == "node.example.com"
+                         and d["sni"] == "node.example.com" and d["port"] == 23465
+                         for d in ns),
+    "④ 私有关+回退：订阅 naive server/sni=安装域名、随机端口")
+
+# ── DNS 机映射：naive 第二映射同步 / 删 naive 只撤它 ───────────────────
+set_priv("self")
+m.PRIVDNS_MAP_FILE = os.path.join(TMP, "privdns-map.json")
+m._agh_doh_url = lambda: "https://dns.zone.example/dns-query/xy123"
+m._privdns_is_own = lambda dns: True
+m._agh_rules_sync = lambda mm: False
+m.harden_perms = lambda: None
+meta = (PRIV, "https://dns.zone.example/dns-query/xy123")
+front_links = ["naive+https" + "://u" + ":p" + AT + "node.example.com:443?sni=" + PRIV_NAIVE + "#naive-tcp",
+               ws_link]
+mm = m._privdns_sync([(front_links, meta)])
+chk(PRIV in mm and PRIV_NAIVE in mm and mm[PRIV_NAIVE]["ips"] == [IPX],
+    "DNS 机映射含私有名 + naive 隐藏子域名（同 IP）")
+mm = m._privdns_sync([([ws_link], meta)])
+chk(PRIV in mm and PRIV_NAIVE not in mm, "删 naive 后只撤 naive 映射，主私有名留着")
+
+# ── 私有解析开关切换：已装前置子域名跟着迁 ────────────────────────────
+m.NODE_FILE = os.path.join(TMP, "xy-nodes.txt")
+m.LINKS_FILE = os.path.join(TMP, "links.txt")
+set_g(domain="node.example.com", host="node.example.com")
+set_priv("remote")
+m.cert_names = lambda path=None: ["node.example.com", "*.xyz456.example.com",
+                                  "*.example.com"]
+write_sb_cfg([{"type": "naive", "tag": "naive", "listen": "127.0.0.1",
+               "listen_port": 23466, "network": "tcp"},
+              {"type": "naive", "tag": "naive-quic", "listen": "::",
+               "listen_port": 443, "network": "udp",
+               "tls": {"server_name": "naive.example.com"}}])
+open(m.NODE_FILE, "w").write(
+    "naive+https" + "://u" + ":p" + AT + "naive.example.com:443?sni=naive.example.com#naive-tcp\n")
+m._caddy_naive_sync = lambda: ""
+m._nginx_sync_from_cfg = lambda: ""
+m._naive_front_privdns_sync()
+chk(m._naive_front_from_cfg()["host"] == PRIV_NAIVE
+    and AT + "node.example.com:443?sni=" + PRIV_NAIVE in open(m.NODE_FILE).read(),
+    "开私有解析：已装前置迁到隐藏子域名，存盘链接 server 回安装域名")
+set_priv("off")
+m._naive_front_privdns_sync()
+chk(m._naive_front_from_cfg()["host"] == "naive.example.com"
+    and AT + "naive.example.com:443?sni=naive.example.com" in open(m.NODE_FILE).read(),
+    "关私有解析：已装前置迁回公开子域名")
+
 print("ALL PASS" if not fails else f"{len(fails)} FAILED: {fails}")
 sys.exit(1 if fails else 0)

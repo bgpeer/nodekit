@@ -2593,6 +2593,23 @@ def _naive_host_candidates(domain):
             out.append(h)
     return out
 
+def _privdns_naive_host(name=None):
+    """私有解析开启（节点专用域名形态）时 naive 前置该用的隐藏子域名：
+       私有名是「随机.随机段.根域名」，证书签的是 *.随机段.根域名，正好盖住
+       naive.随机段.根域名。没开 / 不是域名形态 / 跟安装域名不同根 → ''。
+       这个名字只进私有 DNS 映射，绝不建公网记录。"""
+    if name:                                     # 聚合主机替成员机推导：只看成员机的私有名
+        n = name.lower()
+        return "naive." + n.split(".", 1)[1] if _privdns_is_domain_name(n) else ""
+    c = privdns_conf()
+    n = (c["name"] or "").lower()
+    if c["mode"] == "off" or not _privdns_is_domain_name(n):
+        return ""
+    dom = (G.get("domain") or node_domain() or "").lower()
+    if dom and _root_domain(dom) != _root_domain(n):
+        return ""
+    return "naive." + n.split(".", 1)[1]
+
 def _caddy_external():
     """机器上有没有【不是本脚本装的】caddy：二进制在、但没有本脚本的所有权标记，
        也没有本脚本的 unit —— 那是用户自己的，不覆盖、不共用，前置放弃。
@@ -2614,6 +2631,16 @@ def _naive_front_host():
     names = cert_names()
     avoid = {G["domain"].lower(), (G.get("sni") or "").lower(),
              (G.get("sni_xr") or "").lower()}
+    priv = _privdns_naive_host()
+    if priv:
+        # 私有解析开着：前置子域名必须在隐藏体系内，不许退回公开子域名
+        # （那要建公网记录，等于把节点域名公开）。证书盖不住就直连，
+        # 直连订阅照旧换成隐藏节点域名（见 _privdns_apply）。
+        if priv not in avoid and _name_covers(names, priv):
+            return priv, ""
+        return "", (f"现有证书盖不住 naive 的私有子域名（{priv}），naive 走随机端口直连；"
+                    "想上 443 前置，先到面板『13 自建DNS → 4 节点使用私有DNS解析』"
+                    "再选一次补签证书，再删掉 naive 重新添加")
     for h in _naive_host_candidates(G["domain"]):
         if h not in avoid and _name_covers(names, h):
             return h, ""
@@ -2782,6 +2809,61 @@ def _caddy_naive_sync():
         return f"✔ naive Caddy 前置已同步（{front['host']} → 443）"
     return "⚠ naive Caddy 前置同步失败，naive-tcp 可能连不上（naive-quic 不受影响）"
 
+def _naive_front_privdns_sync():
+    """私有解析开/关、换根域名后，已装 naive 前置的子域名跟着迁：
+       开 → 隐藏子域名，关 → 公开子域名（证书盖得住才迁，盖不住保持原样并说明）。
+       改 sing-box udp 入站 server_name、存盘链接 sni/server、Caddy 与 stream 分流。
+       没有前置形态（直连 naive）什么都不做——直连订阅换名靠 _privdns_apply。"""
+    front = _naive_front_from_cfg()
+    if not front:
+        return ""
+    old = front["host"]
+    priv = _privdns_naive_host()
+    if priv:
+        want = priv
+    else:
+        dom = (G.get("domain") or node_domain() or "").lower()
+        want = next((h for h in _naive_host_candidates(dom)
+                     if _name_covers(cert_names(), h)), "")
+    if not want or want == old:
+        return "" if want else "⚠ naive 前置子域名没迁：现有证书盖不住新子域名，删掉 naive 重新添加可恢复"
+    if not _name_covers(cert_names(), want):
+        return "⚠ naive 前置子域名没迁：现有证书盖不住新子域名，删掉 naive 重新添加可恢复"
+    data, ibs = _load_core_cfg("sb")
+    for ib in ibs:
+        if ib.get("type") == "naive" and ib.get("network") == "udp":
+            (ib.get("tls") or {})["server_name"] = want
+    try:
+        json.dump(data, open(_CORE_META["sb"][2], "w"), indent=2)
+        txt = open(NODE_FILE, encoding="utf-8").read()
+    except OSError as e:
+        return f"⚠ naive 前置子域名没迁成（{e}），删掉 naive 重新添加可恢复"
+    srv = (G.get("domain") or node_domain()) if priv else want
+    out = []
+    for ln in txt.split("\n"):
+        s = ln.strip()
+        if s.startswith(("naive+https://", "naive+quic://")):
+            s = _link_set_server(s, srv)
+            s = re.sub(r"(?i)([?&]sni=)" + re.escape(old) + r"(?=&|#|$)",
+                       r"\g<1>" + want, s)
+            out.append(s)
+        else:
+            out.append(ln)
+    try:
+        open(NODE_FILE, "w", encoding="utf-8").write("\n".join(out))
+    except OSError as e:
+        return f"⚠ naive 前置子域名没迁成（{e}），删掉 naive 重新添加可恢复"
+    _write_links_file(read_saved_links())
+    sh("systemctl restart sing-box", check=False)
+    msg = _caddy_naive_sync()
+    try:
+        _nginx_sync_from_cfg()
+    except Exception:
+        pass
+    if not priv:
+        _naive_dns_ensure(want)
+    return msg or f"✔ naive 前置子域名已迁到 {want}"
+
 def _td_naive(plan=False):
     """删 naive：清 Caddy 前置（自有服务+配置）。判据是自有 unit/配置在不在，
        不看布局——split 机器上删一个历史直连 naive，不该去动不存在的 Caddy。"""
@@ -2821,7 +2903,9 @@ def _cf_api(token, method, path, data=None):
 def _naive_dns_ensure(host):
     """naive 子域名的 A/AAAA 记录：已解析到本机就不动；有可用 CF 令牌就自动加
        （灰云，先查 zone 覆盖、查同名记录，令牌管不到这个 zone 就不硬用）；
-       没有就屏上给出手动添加的明确步骤。"""
+       没有就屏上给出手动添加的明确步骤。私有子域名绝不走这里（不建公网记录）。"""
+    if host and host == _privdns_naive_host():
+        return
     ip4, ip6 = public_ip(), _global_ipv6()
     try:
         got = {x[4][0].split("%")[0] for x in socket.getaddrinfo(host, None)}
@@ -2903,19 +2987,26 @@ def sb_naive(port, tag):
     users = [{"username": user, "password": pw}]
     host, why = _naive_front_host()
     if host and _caddy_naive_prepare(host, port):
-        _naive_dns_ensure(host)
+        priv = host == _privdns_naive_host()
+        if not priv:
+            _naive_dns_ensure(host)
         udp_port = 443 if G.get("udp443_for") == "naive" and _udp443_ok() \
             else next_port("udp")
-        print(f"  naive 前置：{host}:443（Caddy 分流，浏览器访问是伪装站）；"
-              f"naive-quic 走 UDP {udp_port}")
+        print(f"  naive 前置：{host}:443（Caddy 分流，浏览器访问是伪装站"
+              + ("；私有子域名只走私有 DNS 解析，不建公网记录" if priv else "")
+              + f"）；naive-quic 走 UDP {udp_port}")
         tcp_ib = {"type": "naive", "tag": tag, "listen": "127.0.0.1",
                   "listen_port": port, "network": "tcp", "users": users}
         udp_ib = {"type": "naive", "tag": tag + "-quic", "listen": "::",
                   "listen_port": udp_port, "network": "udp", "users": users,
                   "tls": {"enabled": True, "server_name": host,
                           "certificate_path": crt, "key_path": key}}
-        lk = [f"naive+https://{user}:{pw}@{host}:443?sni={host}#{tag}-tcp",
-              f"naive+quic://{user}:{pw}@{host}:{udp_port}?sni={host}#{tag}-quic"]
+        # 私有形态的存盘链接：server 写公网安装域名（单链接公网能解析、能连），
+        # sni 写隐藏子域名（分流/Caddy 认它）；订阅渲染时 _privdns_apply 把
+        # server 换成隐藏子域名。公开形态 server/sni 都是子域名，照旧。
+        srv = tls_host() if priv else host
+        lk = [f"naive+https://{user}:{pw}@{srv}:443?sni={host}#{tag}-tcp",
+              f"naive+quic://{user}:{pw}@{srv}:{udp_port}?sni={host}#{tag}-quic"]
         return [tcp_ib, udp_ib], lk
     if why:
         print(f"  提示：{why}")
@@ -7245,6 +7336,27 @@ def _link_rehost(u, old, new):
         v = head + sep + frag
     return v
 
+def _privdns_naive_in_links(links, name):
+    """这组链接里有没有 naive 前置的私有子域名（sni 或 server 写着它）→ 子域名或 ''。"""
+    host = _privdns_naive_host(name)
+    if not host:
+        return ""
+    for u in links:
+        a = _link_addr(u)
+        if a and host in (a[0].lower(), a[1].lower()):
+            return host
+    return ""
+
+def _privdns_rehost(u, old, name):
+    """私有解析换名：naive 前置的存盘链接 server 是公网安装域名、sni 是隐藏
+       子域名，订阅里 server 也换成隐藏子域名（与 sni 一致，靠私有 DNS 解析）；
+       其余链接照 _link_rehost（server/sni 一起换成私有名）。"""
+    host = _privdns_naive_host(name)
+    a = _link_addr(u)
+    if host and a and a[1].lower() == host:
+        return _link_set_server(u, host)
+    return _link_rehost(u, old, name)
+
 def _privdns_addrs(links, name=""):
     """一台机器的节点能不能藏 → (节点链接里现在写的地址, [IP])；不能藏返回 ("", [])。
        · 用 IP 装的：地址全是 IP，私有名得是 xxx.internal。
@@ -7275,7 +7387,8 @@ def _privdns_addrs(links, name=""):
     # 地址，naive 的 sni 仍是子域名，正是 SNI 分流认的那个名字。
     dom = next((x for x in srv if not x.startswith("naive.")), srv[0])
     extra = [x for x in srv if x != dom]
-    if any(x not in (f"naive.{dom}", f"naive.{_root_domain(dom)}") for x in extra):
+    allowed = {f"naive.{dom}", f"naive.{_root_domain(dom)}", _privdns_naive_host(name)}
+    if any(x not in allowed for x in extra):
         return "", []
     if name and (not name.endswith("." + _root_domain(dom)) or name == dom):
         return "", []
@@ -7394,33 +7507,39 @@ def _privdns_is_own(dns):
     m = _PRIVDNS_DNS.match(dns or "")
     return bool(m) and m.group(1).lower() in {(_host() or "").lower(), _agh_domain().lower()}
 
-def _privdns_check(name, dns, ips):
-    """去 DNS 问一遍私有名：答出来的 IP 跟 ips 一个不差返回 ""，否则返回原因（一句话）。"""
+def _privdns_check(name, dns, ips, extra=()):
+    """去 DNS 问一遍私有名（extra 是 naive 前置的私有子域名，一并问）：
+       答出来的 IP 跟 ips 一个不差返回 ""，否则返回原因（一句话）。"""
     if not ips:
         return "节点地址认不准（还没装节点，或者 SNI / Host 没写明）"
     local = _agh_local_addr() if _privdns_is_own(dns) else None
     try:
-        for qt in (1, 28):
-            want = sorted(i for i in ips if (":" in i) == (qt == 28))
-            if not want:
-                continue
-            rc, got = _doh_ask(dns, name, qt, local=local)
-            if rc == 5:
-                return "DNS 拒绝了（ClientID 不对？）"
-            if rc == 3 or not got:
-                return "DNS 里还没有这个名字"
-            if sorted(str(ipaddress.ip_address(g)) for g in got) != want:
-                return "DNS 答的 IP 对不上（还没重新汇总？）"
+        for nm in (name,) + tuple(extra):
+            for qt in (1, 28):
+                want = sorted(i for i in ips if (":" in i) == (qt == 28))
+                if not want:
+                    continue
+                rc, got = _doh_ask(dns, nm, qt, local=local)
+                if rc == 5:
+                    return "DNS 拒绝了（ClientID 不对？）"
+                if rc == 3 or not got:
+                    return "DNS 里还没有这个名字"
+                if sorted(str(ipaddress.ip_address(g)) for g in got) != want:
+                    return "DNS 答的 IP 对不上（还没重新汇总？）"
     except Exception as e:
         return f"问不到 DNS（{str(e)[:40] or e.__class__.__name__}）"
     return ""
+
+_PRIVDNS_NAIVE_NAME = re.compile(r"^naive\.[a-z0-9]{6}\.(?:[a-z0-9-]+\.)+[a-z]{2,}$")
 
 def _privdns_map():
     try:
         m = json.load(open(PRIVDNS_MAP_FILE))
     except Exception:
         return {}
-    return {k: v for k, v in m.items() if _PRIVDNS_NAME.match(k) and isinstance(v, dict) and v.get("ips")} \
+    return {k: v for k, v in m.items()
+            if (_PRIVDNS_NAME.match(k) or _PRIVDNS_NAIVE_NAME.match(k))
+            and isinstance(v, dict) and v.get("ips")} \
         if isinstance(m, dict) else {}
 
 def _yaml_scalar(s):
@@ -7540,6 +7659,14 @@ def _privdns_sync(groups):
                 elif ips:
                     m[meta[0]] = {"ips": ips, "seen": now, "label": _privdns_label(links)}
                     took.add(meta[0])
+                    # naive 前置的私有子域名是第二个映射（同 IP）：订阅里 naive 的
+                    # server 写它，私有 DNS 必须答得出来。naive 删掉后这条当场撤
+                    # （主私有名映射不动）；组拉不到（links 空）时不撤，照 grace 留。
+                    nh = _privdns_naive_in_links(links, meta[0])
+                    if nh:
+                        m[nh] = {"ips": ips, "seen": now, "label": _privdns_label(links)}
+                    else:
+                        m.pop(_privdns_naive_host(meta[0]), None)
     changed = _agh_rules_sync(m)
     if m:
         os.makedirs(BGP_DIR, exist_ok=True)
@@ -7573,10 +7700,15 @@ def _privdns_apply(groups):
             elif not ips:
                 why = "节点地址认不准（地址不是同一个、SNI / Host 没写明，或者域名解析不出来）"
             else:
-                why = _privdns_check(name, dns, ips)
+                nh = _privdns_naive_in_links(links, name)
+                why = _privdns_check(name, dns, ips, (nh,) if nh else ())
             if not why:
-                links = [u if "CDN·" in _link_name(u) else _link_rehost(u, old, name) for u in links]
+                links = [u if "CDN·" in _link_name(u) else _privdns_rehost(u, old, name)
+                         for u in links]
                 _PRIVDNS_LIVE[name] = dns
+                nh = _privdns_naive_in_links(links, name)
+                if nh:
+                    _PRIVDNS_LIVE[nh] = dns   # naive 子域名也只去问这台 DNS（三格式靠它标）
             else:
                 print(f"  ⚠ {_privdns_label(links)} 私有解析没对上：{why}，这次照写原来的地址")
         out += links
@@ -10271,6 +10403,9 @@ def privdns_domain_apply(plan):
         G.update(saved)
     if _core_host_heal():
         print("  ✔ 两个核心去掉了服务端 Host 校验（httpupgrade / xhttp 认节点专用域名）")
+    _nmsg = _naive_front_privdns_sync()          # 已装 naive 前置子域名迁进隐藏体系
+    if _nmsg:
+        print("  " + _nmsg)
     _write_links_file(read_saved_links())
     _privdns_regen()
     if name in _PRIVDNS_LIVE:
@@ -10345,6 +10480,9 @@ def _privdns_set_off(c):
     was, local = c["mode"], _privdns_is_domain_name(c["name"])
     c["mode"] = "off"
     privdns_save(c)
+    _nmsg = _naive_front_privdns_sync()          # naive 前置子域名迁回公开体系
+    if _nmsg:
+        print("  " + _nmsg)
     _write_links_file(read_saved_links())              # .links 末尾那行撤掉
     if was == "self" or local:
         _privdns_regen()                               # 本机节点换回公网域名 / 外机节点改回原来的地址
@@ -14510,6 +14648,9 @@ def cert_change_domain_apply(new, cf_token="", emby_keep=""):
         except OSError:
             pass
         print(f"  节点专用域名换到新根域名底下：{_pname_new}（证书已带上；DNS 那头对上后节点自动用它）")
+    _nmsg = _naive_front_privdns_sync()          # naive 前置子域名跟新私有名走（同根不变）
+    if _nmsg:
+        print("  " + _nmsg)
     try:
         build_subscription(read_saved_links(), new_token=False)
         print("  三格式订阅已按新域名重新渲染")
