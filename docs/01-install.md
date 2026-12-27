@@ -55,12 +55,23 @@
 > 运营商对 UDP 443 基本放行（YouTube / 谷歌的 QUIC 都走这），随机高端口的 UDP 在 4G 下最容易被限速丢包。
 > nginx、reality 都只占 TCP 443，不冲突。没域名 / 自签，或 UDP 443 被别的程序占着，照旧随机端口。
 >
-> **`naive`（NaiveProxy）**：一个入站 TCP+UDP 双听同一端口，出两个节点——`naive-tcp`（TCP / HTTP/2）
-> 和 `naive-quic`（UDP / QUIC），共用同一账号。客户端按 Chrome 的规矩校验证书，**需要域名真证书：
-> 没域名时它不出现在任何选择里**（安装、添加协议、输 `0`/`all` 都没有），命令行 `--sb naive`
-> 没带 `--domain` 会直接报错。有域名时也**不进回车默认，手动勾才装**。客户端版本要求：
-> mihomo 核心 **1.19.36+**（旧核心不认 `type: naive`，整份配置会加载失败）、sing-box 客户端 **1.13+**；
+> **`naive`（NaiveProxy）**：出两个节点——`naive-tcp`（TCP / HTTP/2）和 `naive-quic`（UDP / QUIC），
+> 共用同一账号。客户端按 Chrome 的规矩校验证书，**需要域名真证书：没域名时它不出现在任何选择里**
+> （安装、添加协议、输 `0`/`all` 都没有），命令行 `--sb naive` 没带 `--domain` 会直接报错。
+> 有域名时也**不进回车默认，手动勾才装**。客户端版本要求：mihomo 核心 **1.19.36+**
+> （旧核心不认 `type: naive`，整份配置会加载失败）、sing-box 客户端 **1.13+**；
 > 小火箭这份订阅不写 naive 节点（配置行写法没有可靠来源，不瞎写），mihomo / sing-box 两份照常有。
+>
+> **SNI 分流布局下 naive 自动上 Caddy 前置进 443**：它用单独子域名（`naive.<你的域名>`，
+> 证书是泛域名时），nginx stream 按 SNI 把这个子域名转给本机 Caddy，Caddy 终止 TLS 后把
+> naive 的 CONNECT 转给 sing-box、普通浏览器访问给伪装站；`naive-quic` 不走 Caddy，
+> UDP 443 空闲时直绑 UDP 443（跟 tuic 同装时 UDP 443 归 tuic、naive-quic 退随机口；
+> 先装的那个优先）。前提是现有证书盖得住这个子域名——只有单域名证书时 naive 照旧随机端口
+> 直连，屏上会说明，先到面板『15 域名证书管理』升级泛域名证书再删掉 naive 重新添加即可。
+> 子域名的 A/AAAA 记录有 Cloudflare 令牌时自动加（灰云），没有就按屏上步骤手动加。
+> 非 SNI 分流布局（nginx 前置 / reality 直绑 443 / 无 443 方案）naive 都是随机端口直连。
+> 机器上已有不是本脚本装的 caddy 时不覆盖它，naive 走直连。已装机器的现有 naive 不自动
+> 迁移：菜单 19 更新脚本后删掉 naive 再重新添加（或全部重装），刷新订阅即是新地址。
 >
 > ⚠ xhttp 是 xray 专属传输：`sing-box` 和 `小火箭` 都不支持，这两种格式的订阅会自动跳过它
 > （跟 `reality-xhttp` 一样），mihomo 订阅和单条分享链接照常可用。

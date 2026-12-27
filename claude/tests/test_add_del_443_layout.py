@@ -121,7 +121,7 @@ finally:
 tmp = tempfile.mkdtemp()
 cfg_path = os.path.join(tmp, "config.json")
 json.dump({"inbounds": []}, open(cfg_path, "w"))
-names = ("ensure_deps", "_ports_in_cfgs", "_stale_protos", "_load_core_cfg", "build",
+names = ("ensure_deps", "_ports_in_cfgs", "_stale_protos", "_load_core_cfg", "build_pairs",
          "core_check", "sh", "build_subscription", "read_saved_links",
          "_node_file_parts", "fw_sync", "netprofile_sync", "print_node_links",
          "print_cloud_ports", "_sub_items", "hold_port", "_public_443_owner", "port_free",
@@ -135,10 +135,10 @@ try:
     m._load_core_cfg = lambda core: ({"inbounds": []}, [])
     def fake_build(table, picks, pinned=None, dup=None, mark=""):
         got["pinned"] = pinned
-        return ([{"tag": "reality-vision", "listen": "::",
-                  "listen_port": (pinned or {}).get("reality-vision", 23456)}],
-                ["vless://x@" + DOM + ":443#reality-vision"])
-    m.build = fake_build
+        return [({"tag": "reality-vision", "listen": "::",
+                  "listen_port": (pinned or {}).get("reality-vision", 23456)},
+                 ["vless://x@" + DOM + ":443#reality-vision"])]
+    m.build_pairs = fake_build
     m.core_check = lambda *a: (True, "")
     m.sh = lambda *a, **k: ""
     m.build_subscription = lambda *a, **k: None
