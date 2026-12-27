@@ -55,7 +55,7 @@
 > 运营商对 UDP 443 基本放行（YouTube / 谷歌的 QUIC 都走这），随机高端口的 UDP 在 4G 下最容易被限速丢包。
 > nginx、reality 都只占 TCP 443，不冲突。没域名 / 自签，或 UDP 443 被别的程序占着，照旧随机端口。
 >
-> **`naive`（NaiveProxy）**：一个入站 TCP+UDP 双听同一端口，出两个节点——`naive`（TCP / HTTP/2）
+> **`naive`（NaiveProxy）**：一个入站 TCP+UDP 双听同一端口，出两个节点——`naive-tcp`（TCP / HTTP/2）
 > 和 `naive-quic`（UDP / QUIC），共用同一账号。客户端按 Chrome 的规矩校验证书，**需要域名真证书：
 > 没域名时它不出现在任何选择里**（安装、添加协议、输 `0`/`all` 都没有），命令行 `--sb naive`
 > 没带 `--domain` 会直接报错。有域名时也**不进回车默认，手动勾才装**。客户端版本要求：

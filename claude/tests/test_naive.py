@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """naive 协议（仓库主人 2026-12-27：「现在如果这两大核心都支持我真的有点想加进去」
 「naive这个协议没有域名就不允许出在选择里面」）：
-一个入站 TCP+UDP 双听出 naive / naive-quic 两个节点；没域名不出现在任何选择里；
+一个入站 TCP+UDP 双听出 naive-tcp / naive-quic 两个节点（TCP 名带 -tcp，仓库主人同日定）；
+老链接的 naive 段渲染时规范化成 naive-tcp，已装机器刷新订阅就改名；没域名不出现在任何选择里；
 回车默认不带（手动勾才装）；mihomo / sing-box 订阅认，小火箭不写（配置行写法
 查不到可靠来源，不瞎写）；聚合能解析成员机的 naive 链接。"""
 import os, sys, io, json, tempfile, contextlib, importlib.util
@@ -23,11 +24,11 @@ ib, lks = m.sb_naive(23456, "🇺🇸·naive")
 check("入站不写 network = TCP+UDP 双听", "network" not in ib and ib["type"] == "naive")
 check("入站 TLS server_name 是域名、带证书路径",
       ib["tls"]["server_name"] == "example.com" and ib["tls"]["certificate_path"])
-check("双链接 naive+https / naive-quic，同账号同端口",
+check("双链接 naive+https / naive-quic，同账号同端口，名 naive-tcp / naive-quic",
       len(lks) == 2 and lks[0].startswith("naive+https://")
       and lks[1].startswith("naive+quic://")
       and lks[0].split("#")[0].replace("https", "quic") == lks[1].split("#")[0]
-      and lks[1].endswith("naive-quic"))
+      and lks[0].endswith("naive-tcp") and lks[1].endswith("naive-quic"))
 
 # build：一个入站、两条链接；端口按 both 占位
 seen_proto = []
@@ -140,7 +141,12 @@ check("sing-box outbound 两条、quic 一开一关、tls server_name 域名",
       len(sb_outs) == 2 and {o["quic"] for o in sb_outs} == {True, False}
       and all(o["type"] == "naive" and o["tls"]["server_name"] == "example.com"
               and o["udp_over_tcp"]["enabled"] for o in sb_outs))
-check("sing-box 两节点 tag 不同", sb_outs[0]["tag"] != sb_outs[1]["tag"])
+check("sing-box 两节点 tag 不同且 TCP 那个叫 naive-tcp",
+      sb_outs[0]["tag"] != sb_outs[1]["tag"] and sb_outs[0]["tag"].endswith("naive-tcp")
+      and sb_outs[1]["tag"].endswith("naive-quic"))
+check("mihomo 节点名 naive-tcp / naive-quic、协议键对上",
+      [d["name"] for _, d in nodes] == ["🇺🇸·naive-tcp", "🇺🇸·naive-quic"]
+      and [k for k, _ in nodes] == ["naive-tcp", "naive-quic"])
 
 check("小火箭配置行不写 naive（写法无可靠来源）",
       all(m.shadowrocket_line(d["name"], d) is None for _, d in nodes))
@@ -161,8 +167,19 @@ check("聚合认 naive+https / naive+quic 前缀",
       all(u.startswith(m._NODE_SCHEMES) for u in lks))
 renamed = [m._sep_name(m._link_name(u)) for u in lks]
 check(f"聚合改名两节点不撞名（{renamed}）", renamed[0] != renamed[1]
-      and renamed[1].endswith("naive-quic"))
-check("naive-quic 链接归属 naive 协议（删/加对账）",
-      m._link_core_proto(lks[1]) == ("naive", "sb"))
+      and renamed[0].endswith("naive-tcp") and renamed[1].endswith("naive-quic"))
+check("naive-tcp / naive-quic 链接归属 naive 协议（删/加对账）",
+      m._link_core_proto(lks[0]) == ("naive", "sb")
+      and m._link_core_proto(lks[1]) == ("naive", "sb"))
+
+# 已装机器的旧链接（fragment 还是 ·naive）：渲染规范化改名，不用重装
+old = lks[0].replace("naive-tcp", "naive")
+check("旧链接名规范化成 naive-tcp", m._sep_name(m._link_name(old)) == "🇺🇸·naive-tcp")
+_, old_nodes = m.parse_nodes([m._link_rename(old, m._sep_name(m._link_name(old)))])
+check("旧链接生成订阅节点名 naive-tcp", old_nodes[0][1]["name"] == "🇺🇸·naive-tcp"
+      and old_nodes[0][0] == "naive-tcp")
+check("旧链接直解析也改名（link_to_proxy 兜底）",
+      m.link_to_proxy(old)["name"] == "🇺🇸·naive-tcp")
+check("旧链接归属仍是 naive 协议（删得掉）", m._link_core_proto(old) == ("naive", "sb"))
 
 print("ALL PASS" if not bad else f"{bad} 项没过"); sys.exit(1 if bad else 0)
