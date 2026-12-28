@@ -204,7 +204,7 @@ TAILSCALE_LOCAL = BGP_DIR + "/tailscale.py"      # 本地缓存的 tailscale.py
 TAILSCALE_URL   = _RAW + "tailscale.py"          # 仓库里的 tailscale.py（Tailscale 组网·多台机器一个虚拟内网）
 SELFDNS_FLAG   = BGP_DIR + "/selfdns.on"         # 开关：把本机自建 DNS(AdGuard DoH) 写进订阅 DNS（存在=开）
 SELFDNS_CID_FILE = BGP_DIR + "/selfdns.clientid" # AdGuard ClientID（DoH 地址末段；填进「允许的客户端」即可只放行自己）
-PRIVDNS_FILE   = BGP_DIR + "/privdns.json"       # 节点私有解析（14 → 4）：本机选的模式 / 外机 DNS 地址 / 本机私有名
+PRIVDNS_FILE   = BGP_DIR + "/privdns.json"       # 节点私有解析（13 → 4）：本机选的模式 / 外机 DNS 地址 / 本机私有名
 PRIVDNS_MAP_FILE = BGP_DIR + "/privdns-map.json" # 本机当 DNS 机时替哪些外机解析：私有名 → IP（AdGuard 规则照它写）
 GHRELAY_OFF    = BGP_DIR + "/ghrelay.off"        # 开关：规则/图标走本机 GitHub 中转（默认开；存在此文件=用户手动关了）
 GHRELAY_TOKEN_FILE = BGP_DIR + "/ghrelay.token"  # 本机中转的 token（防别人蹭；在 BGP_DIR 不在 SUB_DIR，不会被下载）
@@ -212,7 +212,7 @@ TS_KEY_FILE = BGP_DIR + "/tailscale.key"     # 存着的 Tailscale auth key（06
 TS_SUB_FLAG = BGP_DIR + "/tailscale-sub.flag"  # 开关：Tailscale 节点写进三大配置（0600，文件里写 on/off；没有=开）
 TS_CONF_FILE = BGP_DIR + "/tailscale.conf"    # 本机 Tailscale 状态（0600）：tailscale_ip / hostname / exit_node；tailscale.py 维护，不含 key
 TS_EXIT_NODE_FILE = BGP_DIR + "/tailscale-exit-node"  # 存着的出口节点（0600，写 IP 或 MagicDNS 名）：sing-box 的 exit_node 用（tailscale.py 菜单 9 写）
-GHDL_RELAYS  = BGP_DIR + "/gh-relays.json"   # 取件用的【自己人】中转前缀（从别的机器菜单 15 复制来的）
+GHDL_RELAYS  = BGP_DIR + "/gh-relays.json"   # 取件用的【自己人】中转前缀（从别的机器菜单 14 复制来的）
 
 # 网络优化脚本已并入本仓库（net-optimize.py，BBR/QoS 等内核调优，依赖工具自动安装）；
 # 主脚本只负责拉取+调用，状态检测走同一脚本的 --check。
@@ -471,7 +471,7 @@ def sub_port():
        才随 token 一起换新端口（见 renew_sub_port）。"""
     global _SUB_PORT
     # 每次先读文件、不先信缓存：重装是后台进程跑的（_node_op_dispatch），它换了端口写进文件，
-    # 前台菜单进程缓存的还是旧端口——10/20 仓库主人重装后「15 GitHub 中转」还显示旧端口。
+    # 前台菜单进程缓存的还是旧端口——10/20 仓库主人重装后「14 GitHub 中转」还显示旧端口。
     try:
         p = int(open(SUBPORT_FILE).read().strip())
         if 1024 <= p <= 65535:
@@ -688,12 +688,12 @@ def ensure_acme():
         sh(f"{acme} --set-default-ca --server letsencrypt", check=False)
         Y_, R_, N_ = "\033[1;33m", "\033[1;31m", "\033[0m"
         wild, why = _wildcard_wanted()
-        root = _privdns_root()                   # 节点专用域名（14 → 4）要的 *.根域名，同样只能 DNS-01
+        root = _privdns_root()                   # 节点专用域名（13 → 4）要的 *.根域名，同样只能 DNS-01
         if root and _root_domain(G["domain"]) != _root_domain(root):
             root = ""                            # 这次装的域名换了根域名：旧的不带（令牌多半管不着那个区域）
         if root and not _acme_has_cf():
             print(f"{Y_}  ⚠ 节点专用域名要 *.{root}，acme.sh 里没有 Cloudflare 凭据签不出来，"
-                  f"这次节点照用公网域名（14 → 4 再选一次就补签）{N_}")
+                  f"这次节点照用公网域名（13 → 4 再选一次就补签）{N_}")
             root = ""
         if (wild or root) and _acme_has_cf():
             # 泛域名只能走 DNS-01。acme.sh 里存着 CF 凭据，那就照着原样签回来，
@@ -709,7 +709,7 @@ def ensure_acme():
                   f"（HTTP-01 只能签单域名，这是 Let's Encrypt 的硬规定）。{N_}")
             print(f"{R_}    这次会签成单域名，后果：Emby 对外是 <子域>.{G['domain']}，"
                   f"单域名盖不住，共用关系会被拆成两张证书、两条续期链。{N_}")
-            print(f"{Y_}    装完回面板『16 域名证书管理 → 1 安装证书』用 DNS-01 重签一张"
+            print(f"{Y_}    装完回面板『15 域名证书管理 → 1 安装证书』用 DNS-01 重签一张"
                   f"泛域名的，再『4 Emby 证书』合并回去。{N_}")
             wild = False
         dns01 = bool(wild or root)
@@ -769,7 +769,7 @@ def nginx_install_shared():
     【为什么不直接 apt install】nginx 在这套东西里是共用件：节点要它做伪装站和
     SNI 分流，Emby 那套要它做 443 反代，而 net-optimize 那边管着 nginx.org 官方源
     （Pin=1001）和每月 1 号的自动升级。各装各的话，谁先装决定了拿到哪个版本
-    （系统源 1.22 还是官方源的新版），而且只有点过「13 网络优化」的人才有升级保护
+    （系统源 1.22 还是官方源的新版），而且只有点过「12 网络优化」的人才有升级保护
     —— 真正在公网跑 nginx 的反而可能没有。走同一个入口就没这问题。
 
     拿不到脚本 / 跑不起来返回 False，调用方退回系统源直接装 —— 不能因为这个可选的
@@ -1590,7 +1590,7 @@ def _nginx_80_server():
 
 def _nginx_https_server(listen):
     """https 伪装站 + ws 反代；listen 为监听指令（公网 443 或本地 127.0.0.1:8443）。"""
-    pn = _privdns_nginx_name()                        # 节点专用域名（14 → 4）：证书盖得住就一起认
+    pn = _privdns_nginx_name()                        # 节点专用域名（13 → 4）：证书盖得住就一起认
     return (f"server {{\n{listen}"
             f"  server_name {G['domain']}{' ' + pn if pn else ''};\n"
             f"  server_tokens off;\n"                 # 同上：伪装站也别把版本号摆出来
@@ -1945,7 +1945,7 @@ def _bad_archive(path):
     return ""
 
 def own_relays():
-    """自己人的 GitHub 中转前缀列表（从别的机器菜单 15 抄来的，形如
+    """自己人的 GitHub 中转前缀列表（从别的机器菜单 14 抄来的，形如
        https://域名:端口/<token>/gh/）。取件时排在公共反代前面。
 
        为什么不是用【本机自己】那个中转：它就跑在这台机器上，出网走的是同一条路。
@@ -2440,7 +2440,7 @@ def sb_ss2022(port, tag):
     return ib, lk
 
 # --- ws / h2 / httpupgrade 传输参数化：加一种传输 = 加一行映射 ---
-# 服务端一律不写 host：写了 sing-box / xray 就逐个校验客户端的 Host，只认这一个名字——节点专用域名（14 → 4）
+# 服务端一律不写 host：写了 sing-box / xray 就逐个校验客户端的 Host，只认这一个名字——节点专用域名（13 → 4）
 # 换了 Host 就被拒「bad host」（10/29 真机 vmess-httpupgrade、xhttp-tls 两条超时）。路径本来就是暗号，不靠 Host。
 # host 参数留着只为调用处不用改；链接里给客户端的 Host 照写。见 _core_host_heal（老机器的配置去掉）。
 def _sb_transport(transport, path, host):
@@ -2582,7 +2582,7 @@ def sb_socks5(port, tag):
 
 def _naive_host_candidates(domain):
     """naive 子域名候选，按与现有泛域名路径对齐的顺序：naive.<安装域名> 先
-       （菜单 16 升级 *.安装域名、换域名固定签 *.新域名，都盖得住它），
+       （菜单 15 升级 *.安装域名、换域名固定签 *.新域名，都盖得住它），
        naive.<根域名> 次之（证书域名填的是根域名时 *.根域名 盖得住）。"""
     dom = (domain or "").lower().strip(".")
     if not dom:
@@ -2640,14 +2640,14 @@ def _naive_front_host():
         if priv not in avoid and _name_covers(names, priv):
             return priv, ""
         return "", (f"现有证书盖不住 naive 的私有子域名（{priv}），naive 走随机端口直连；"
-                    "想上 443 前置，先到面板『14 自建DNS → 4 节点使用私有DNS解析』"
+                    "想上 443 前置，先到面板『13 自建DNS → 4 节点使用私有DNS解析』"
                     "再选一次补签证书，再删掉 naive 重新添加")
     for h in _naive_host_candidates(G["domain"]):
         if h not in avoid and _name_covers(names, h):
             return h, ""
     cands = " / ".join(_naive_host_candidates(G["domain"]))
     return "", (f"现有证书盖不住 naive 子域名（{cands}），naive 走随机端口直连；"
-                "想上 443 前置，先到面板『16 域名证书管理』升级泛域名证书，"
+                "想上 443 前置，先到面板『15 域名证书管理』升级泛域名证书，"
                 "再删掉 naive 重新添加")
 
 def _caddy_ensure_binary():
@@ -5297,7 +5297,7 @@ def _local_xray_reality():
         hosts |= {h for h in (st.get("host"), st.get("domain")) if h}
     except Exception:
         pass
-    pn = privdns_conf()["name"]                          # 节点专用域名（14 → 4）：本机节点地址换成它以后也得认出来
+    pn = privdns_conf()["name"]                          # 节点专用域名（13 → 4）：本机节点地址换成它以后也得认出来
     if _privdns_is_domain_name(pn):
         hosts.add(pn)
     return {(h, p, sni) for h in hosts for p, sni in ports}
@@ -7233,9 +7233,9 @@ def _group_by_prefix(links):
         keyed.append((first[grp], 1 if (seg or "").startswith("CDN·") else 0, i, u))
     return [k[-1] for k in sorted(keyed, key=lambda k: k[:3])]
 
-# ---------------------------------------------------------------------------- 节点私有解析（14 → 4）
+# ---------------------------------------------------------------------------- 节点私有解析（13 → 4）
 # 仓库主人 10/28：「有些机场他建的节点必须要用他自己对应的私有dns解析才可以解析」，想让没建 DNS 的机器（1、2）
-# 的节点交给建了 DNS 的机器（3）解析。14 → 4 三选一：1 本机DNS解析 / 2 外机DNS解析 / 3 关。
+# 的节点交给建了 DNS 的机器（3）解析。13 → 4 三选一：1 本机DNS解析 / 2 外机DNS解析 / 3 关。
 #   · 1、2 选「外机DNS解析」、粘贴 3 的 DoH 地址：本机起一个固定私有名（xxxx.internal），连同 3 的地址写进
 #     本机 .links 末尾一行 `#privdns 名字 地址`（主机只认节点链接前缀，老版主机自动忽略这一行）。
 #   · 3 选「本机DNS解析」：汇总时拉到 1 的 .links（1 的真实 IP 本来就在里面），把「1 的私有名 → 1 的 IP」写进
@@ -7261,7 +7261,7 @@ _PRIVDNS_BEGIN, _PRIVDNS_END = "! xy-privdns begin", "! xy-privdns end"     # Ad
 _PRIVDNS_LIVE = {}               # 这一轮汇总里真换成私有名的：{私有名: DNS 地址}（aggregated_links 填，parse_nodes 标到节点上）
 
 def privdns_conf():
-    """14 → 4 的设置：{"mode": off / self（本机DNS解析）/ remote（外机DNS解析）, "dns": 外机 DoH 地址, "name": 本机私有名}。"""
+    """13 → 4 的设置：{"mode": off / self（本机DNS解析）/ remote（外机DNS解析）, "dns": 外机 DoH 地址, "name": 本机私有名}。"""
     try:
         c = json.load(open(PRIVDNS_FILE))
     except Exception:
@@ -7316,7 +7316,7 @@ def _privdns_local_meta(quiet=False):
         return None
     if not _name_covers(cert_names(), n):
         if not quiet:
-            print(f"  ⚠ 证书里没有 *.{n.split('.', 1)[1]}，本机节点这次照用公网域名（14 → 4 再选一次就补签）")
+            print(f"  ⚠ 证书里没有 *.{n.split('.', 1)[1]}，本机节点这次照用公网域名（13 → 4 再选一次就补签）")
         return None
     dns = c["dns"] if c["mode"] == "remote" else _agh_doh_url()
     return (n, dns) if _PRIVDNS_DNS.match(dns or "") else None
@@ -7736,7 +7736,7 @@ def _agh_wait(m, secs=20):
         time.sleep(1)
 
 def _privdns_sync(groups):
-    """本机当 DNS 机（14 → 4 选 1）：把指定了本机的机器（外机，还有用节点专用域名的本机自己）写进
+    """本机当 DNS 机（13 → 4 选 1）：把指定了本机的机器（外机，还有用节点专用域名的本机自己）写进
        PRIVDNS_MAP_FILE 和 AdGuard 规则。外机关掉 / 删掉 / 拉不到的，过了 PRIVDNS_GRACE 才删。
        映射里的名字或 IP 变了才重启 AdGuard。重启不碍本机看片：装 AdGuard 时本机解析改走公共 DNS
        （adguard-dns.py 的 _do_free53），本机进程都不经过它，断的只是外面来问的那一两秒。
@@ -7751,7 +7751,7 @@ def _privdns_sync(groups):
                 ips = _privdns_addrs(links, meta[0])[1]
                 if ips and meta[0] in took:
                     # 两台报的私有名一样：多半是整机克隆过来的（privdns.json 跟着拷了）。先到先得，后一台不藏
-                    print(f"  ⚠ {_privdns_label(links)} 跟别的机器私有名一样（克隆来的？）：到它的 14 → 4 关了再开一次")
+                    print(f"  ⚠ {_privdns_label(links)} 跟别的机器私有名一样（克隆来的？）：到它的 13 → 4 关了再开一次")
                 elif ips:
                     m[meta[0]] = {"ips": ips, "seen": now, "label": _privdns_label(links)}
                     took.add(meta[0])
@@ -9662,7 +9662,7 @@ def _netopt_installed():
 
 
 def _xanmod_on_boot(boot="/boot"):
-    """/boot 里有没有 XanMod 内核（13 → 4 换的 BBRv3）。"""
+    """/boot 里有没有 XanMod 内核（12 → 4 换的 BBRv3）。"""
     try:
         return any(f.startswith("vmlinuz-") and "xanmod" in f for f in os.listdir(boot))
     except OSError:
@@ -9897,7 +9897,7 @@ def uninstall_all():
             if not nopt:
                 print("  网络优化没启用，不用卸。"); continue
             ui_warn("优化写入的内核参数、服务、防火墙标记全部清除，节点不受影响"
-                    + ("（BBRv3 内核留着，换回系统内核选 5，或 13 → 4）" if _xanmod_on_boot() else ""))
+                    + ("（BBRv3 内核留着，换回系统内核选 5，或 12 → 4）" if _xanmod_on_boot() else ""))
             if _ask("  确认卸载网络优化? [y/N]: ").strip().lower() in ("y", "yes"):
                 _run_net_optimize("--reset")
         elif c == "3":
@@ -10017,7 +10017,7 @@ def tailscale_menu():
     _run_child(f"python3 {TAILSCALE_LOCAL}")
 
 def vnet_menu():
-    """主菜单 19「虚拟组网」：Tailscale 和 EasyTier 并排，各进各的独立脚本。
+    """主菜单 18「虚拟组网」：Tailscale 和 EasyTier 并排，各进各的独立脚本。
        2026-12-02 仓库主人点头：原来 18 号的 EasyTier 入口整个挪进来，不删；
        同一天又说 Tailscale 用的人多一点，子菜单里 Tailscale 排前面。"""
     while True:
@@ -10059,7 +10059,7 @@ def _relay_probe(prefix):
         body = urllib.request.urlopen(req, timeout=12).read()
     except urllib.error.HTTPError as e:
         if e.code == 403:
-            return False, "403 —— token 不对（对方刷过 token？去那台机器菜单 15 重新复制前缀）"
+            return False, "403 —— token 不对（对方刷过 token？去那台机器菜单 14 重新复制前缀）"
         return False, f"HTTP {e.code}"
     except Exception as e:
         return False, f"连不上：{str(e)[:60]}"
@@ -10075,7 +10075,7 @@ def ghdl_relay_menu():
     while True:
         lst = own_relays()
         # 用途：这台机器拉不到 GitHub（内核二进制 / 模板 / 版本号）时，借另一台能通的机器转过来，
-        # 不用把包交给第三方反代。地址去那台机器菜单 15 顶上整条复制。没配也不影响（退到公共反代）。
+        # 不用把包交给第三方反代。地址去那台机器菜单 14 顶上整条复制。没配也不影响（退到公共反代）。
         ui_title("备用取件中转（自己人的，优先于公共反代）")
         print(_hl("1;33", f"▸ 已配置（{len(lst)} 条）"))
         for i, u in enumerate(lst, 1):
@@ -10084,7 +10084,7 @@ def ghdl_relay_menu():
             print(_hl("1;36", f"[{i}]"))
             print(_hl("94", u))
         if not lst:
-            print(_hl("2", "（还没有：去能通 GitHub 的机器，菜单 15 顶上复制它的中转地址前缀）"))
+            print(_hl("2", "（还没有：去能通 GitHub 的机器，菜单 14 顶上复制它的中转地址前缀）"))
         ui_line()
         ui_items([(1, "添加一条", None), (2, "删除一条", None), (3, "逐条测试连通", None), (0, "返回", None)])
         c = _ask("选择: ").strip()
@@ -10099,7 +10099,7 @@ def ghdl_relay_menu():
             u = u if u.endswith("/") else u + "/"     # 先补斜杠再查 /gh/：
             if "/gh/" not in u:                       # 手抖把末尾那道斜杠删了不该被判成格式错
                 print("  \033[1;31m✗ 看着不像中转前缀——正经的那条里有 /gh/。"
-                      "去那台机器菜单 15 顶上整条复制。\033[0m"); continue
+                      "去那台机器菜单 14 顶上整条复制。\033[0m"); continue
             try:
                 host = urllib.parse.urlsplit(u).hostname or ""
             except Exception:
@@ -10555,7 +10555,7 @@ def _privdns_set_remote(c):
     if not url:
         return
     if not _PRIVDNS_DNS.match(url):
-        print("  ✗ 不是外机的 DNS 地址（外机 14 → 4 选 1 后屏上那一行），已忽略")
+        print("  ✗ 不是外机的 DNS 地址（外机 13 → 4 选 1 后屏上那一行），已忽略")
         return
     if dom:
         _privdns_domain_enable(c, "remote", url)
@@ -10599,7 +10599,7 @@ def _privdns_set_off(c):
     print("  " + _hl("1;32", "✔ 已关" + ("：主机下次汇总改回原来的地址" if was == "remote" else "")))
 
 def privdns_menu():
-    """14 → 4「节点使用私有DNS解析」（adguard-dns.py 调 privdns）。仓库主人 10/28 定的菜单：
+    """13 → 4「节点使用私有DNS解析」（adguard-dns.py 调 privdns）。仓库主人 10/28 定的菜单：
          1 本机DNS解析 —— 本机当 DNS 机：替指定了本机的外机解析；本机节点也换成节点专用域名
          2 外机DNS解析 —— 本机节点交给外机解析：粘贴外机的 DNS 地址
          3 关          —— 跟原来一样，节点写原来的地址，公网 DNS 都能解析
@@ -10624,7 +10624,7 @@ def privdns_menu():
             if why.startswith(("DNS 里还没有", "DNS 答的 IP")):
                 tip = "外机的「聚合节点链接」里加上本机 links 链接，再点「更新配置」"
             elif why.startswith("DNS 拒绝"):
-                tip = "外机换过 ClientID：到外机 14 → 4 重新复制地址，本机选 2 再粘一次"
+                tip = "外机换过 ClientID：到外机 13 → 4 重新复制地址，本机选 2 再粘一次"
             elif not why and dom_name and not _privdns_own_switched(c["name"]) and _name_covers(cert_names(), c["name"]):
                 # 证书盖得住私有名才换、才报 ✔：以前证书没盖住也印「✔ 本机订阅已换成节点专用域名」，紧跟着又是
                 # 「⚠ 证书里没有…照用公网域名」，两行打架（仓库主人 11/11 真机换完节点域名后的截图）。
@@ -10879,7 +10879,7 @@ def _netopt_version():
 
 
 def _bbr_kernel_cur(vf="/sys/module/tcp_bbr/version", ccf="/proc/sys/net/ipv4/tcp_congestion_control", boot="/boot"):
-    """菜单 13 第 4 项的「当前」：BBRv3 / BBRv3 内核但在用别的 / 装好待重启 / 原厂内核（BBRv1）。
+    """菜单 12 第 4 项的「当前」：BBRv3 / BBRv3 内核但在用别的 / 装好待重启 / 原厂内核（BBRv1）。
        原厂 v1 没有 version 文件。「装了 v3 却跑着 cubic」仓库主人 10/11 真碰上过，所以连在用的一起看。"""
     def rd(p):
         try:
@@ -10898,7 +10898,7 @@ def _bbr_kernel_cur(vf="/sys/module/tcp_bbr/version", ccf="/proc/sys/net/ipv4/tc
     return _hl("1;33", "已装好，重启后生效") if pending else "原厂内核（BBRv1）"
 
 def _netopt_xanmod():
-    """菜单 13 → 4：查条件、确认、安装、问重启都在 net-optimize.py --xanmod 里（也能单独跑）。"""
+    """菜单 12 → 4：查条件、确认、安装、问重启都在 net-optimize.py --xanmod 里（也能单独跑）。"""
     if not ensure_remote_script(NETOPT_URL, NETOPT_LOCAL):
         print("拉取 net-optimize.py 失败，且本地无缓存。请检查网络。"); return
     # 旧缓存不认 --xanmod：它用 parse_known_args，不认的参数直接忽略、转头跑整套优化 —— 这里先拦住
@@ -10907,7 +10907,7 @@ def _netopt_xanmod():
     _run_child(f"python3 {NETOPT_LOCAL} --xanmod")
 
 def _netopt_daemon_label(mode, on):
-    """菜单 13 第 7 项的「当前」：写清开 / 关各是什么效果（仓库主人 10/26：开 = 阈值生效，关 = 纯 fq）。
+    """菜单 12 第 7 项的「当前」：写清开 / 关各是什么效果（仓库主人 10/26：开 = 阈值生效，关 = 纯 fq）。
        固定档（3 固定 cake / 纯暴力发包）不跑守护，开关只是记着，切回 1 / 2 档才生效。"""
     if mode == "fixed_cake":
         return f"{'开' if on else '关'}（固定 cake 下不生效）"
@@ -10916,7 +10916,7 @@ def _netopt_daemon_label(mode, on):
     return "开 = 阈值生效（平时 cake，大流量 fq）" if on else "关 = 纯 fq 模式"
 
 def _netopt_adaptive(on):
-    """菜单 13 → 7：自适应切换（守护进程）开 / 关。只改这一项，不重跑整套优化。"""
+    """菜单 12 → 7：自适应切换（守护进程）开 / 关。只改这一项，不重跑整套优化。"""
     if not ensure_remote_script(NETOPT_URL, NETOPT_LOCAL):
         print("拉取 net-optimize.py 失败，且本地无缓存。请检查网络。"); return
     # 旧缓存不认 --adaptive：它用 parse_known_args，不认的参数直接忽略、转头跑整套优化 —— 先拦住
@@ -11783,7 +11783,7 @@ def bt_menu():
 # UDP 默认关：家宽 SOCKS5 多为 TCP only，默认家宽入站只收 TCP、分流命中的 UDP 直接拒绝，
 #       绝不直出泄漏；确认商家支持 UDP 后可在菜单打开。DNS：目标域名原样交给 SOCKS5
 #       服务端解析（socks 协议带域名），不在 VPS 本地解析、不泄漏到 VPS 出口。
-# 规则优先级：BT 屏蔽（菜单 12）> 屏蔽中国域名/IP（菜单 11，cn-block 注入在前）> 家宽规则 >
+# 规则优先级：BT 屏蔽（菜单 19）> 屏蔽中国域名/IP（菜单 11，cn-block 注入在前）> 家宽规则 >
 #       直出。BT 永远不走家宽 IP（防投诉封家宽），CN 目标被屏蔽时家宽节点同样打不开，属预期。
 HOME_IN_TAG  = "home-egress-in"     # 家宽入站 tag（增删协议按 tag 保留、不进删除列表）
 HOME_OUT_TAG = "home-egress"        # SOCKS5 出站 tag
@@ -14221,14 +14221,14 @@ def _left_color(secs):
     d = secs / 86400
     return "\033[1;32m" if d > 30 else ("\033[1;33m" if d >= 7 else "\033[1;31m")
 
-# ── 域名用在哪（菜单 16 面板下半截）────────────────────────────────────────────
+# ── 域名用在哪（菜单 15 面板下半截）────────────────────────────────────────────
 # 仓库主人：「把所有域名对应用在什么地方的给他列出来」。第一版把每个节点的协议都列了，太细；
 # 第二版缩成一行「域名　哪张证书」，又说「刚刚的意思是说不要帮每个节点都写上去，但是用在什么地方的
 # 还是要写出来」。所以现在：一个域名一块，标题「▸ 域名　哪张证书 ✔/✗」，下面一行一个用途。
 #   · 节点不逐个列：节点域名的标题已经写着「节点证书」；只有节点在用、别的都没有时才写一行「节点」
 #   · reality / 自签节点借来的伪装站名不列（仓库主人：「伪装域名不用写在这里面」）
-#   · 自建 DNS 开着、证书里却没有 *.域名：那块黄字「还没签（14 自建DNS → 5）」
-# 只读本机文件：不联网、不调核心 —— 每进一次菜单 16 都要画一遍。
+#   · 自建 DNS 开着、证书里却没有 *.域名：那块黄字「还没签（13 自建DNS → 5）」
+# 只读本机文件：不联网、不调核心 —— 每进一次菜单 15 都要画一遍。
 
 # media-stack 的子域 → 用途（跟 media-stack.py 的 SUBDOMAINS 对齐；那边新加的子域认不出，就写「媒体服务」）
 _MS_SUB_USE = {"home": "Emby 首页入口", "emby": "Emby", "list": "OpenList（网盘）"}
@@ -14363,7 +14363,7 @@ def domain_uses(i=None):
         if d.startswith("*."):
             if d in names:
                 return "节点证书", "ok"
-            return ("还没签（14 自建DNS → 5）", "hint") if d in agh_wild else ("节点证书里没有", "bad")
+            return ("还没签（13 自建DNS → 5）", "hint") if d in agh_wild else ("节点证书里没有", "bad")
         return ("节点证书", "ok") if _name_covers(names, d) else ("节点证书盖不住", "bad")
     rows = [(d, *cert_of(d, kind[d]), us or (["节点"] if d in by_node else ["没找到在用的地方"]))
             for d, us in uses.items()]
@@ -14492,7 +14492,7 @@ def _cert_consumers():
             or os.path.exists(f"/lib/systemd/system/{n}.service")]
 
 def cert_install_flow(info):
-    """菜单 16 → 1 安装证书。交互问完，真动手那半程转后台（重启核心会掐断 SSH）。"""
+    """菜单 15 → 1 安装证书。交互问完，真动手那半程转后台（重启核心会掐断 SSH）。"""
     Y, R, N = "\033[1;33m", "\033[1;31m", "\033[0m"
     if info["exists"]:
         cert_upgrade_flow(info)
@@ -14624,7 +14624,7 @@ def cert_want_names(dom, wildcard, emby_dom=""):
     nd = node_domain()
     if nd and not _name_covers(names, nd):
         names.append(nd)
-    root = _privdns_root()                       # 节点专用域名（14 → 4）：*.根域名 要一直带着，丢了它节点握手失败
+    root = _privdns_root()                       # 节点专用域名（13 → 4）：*.根域名 要一直带着，丢了它节点握手失败
     if root and _root_domain(dom) == _root_domain(root):
         names.append(f"*.{root}")
     return list(dict.fromkeys(names))
@@ -14778,7 +14778,7 @@ def _cert_swap_in(tmpc, tmpk, dom, wildcard, node_dom=None):
     return True
 
 def emby_cert_menu(i):
-    """菜单 16 → 4：Emby 的证书跟节点【共用一张】还是【各用各的】。
+    """菜单 15 → 4：Emby 的证书跟节点【共用一张】还是【各用各的】。
 
        原来这里是个盲切换——按下去它自己决定合并还是拆开，而合并不了的时候
        只丢一句「顶替不了」就退出来。你看不到当前处在哪一边、能不能改到另一边、
@@ -14817,7 +14817,7 @@ def emby_cert_menu(i):
         if not shared and not i.get("emby_covered"):
             ui_tip(f"先去「1 安装证书」用 DNS-01 重签泛域名 *.{dom}，再回来合并")
         elif shared:
-            ui_tip("选 2 还原后要去「17 自建 Emby」重签它那张（合并时续期记录已撤）")
+            ui_tip("选 2 还原后要去「16 自建 Emby」重签它那张（合并时续期记录已撤）")
         elif not shared:
             ui_tip("各用各的：Emby 那条续期断了平时没人发现，能合并建议合并")
         c = (_ask("选择: ") or "0").strip()
@@ -14935,18 +14935,18 @@ def emby_unshare(dom):
     if chk.returncode:
         print(f"{R}  ⚠ 还原后 nginx -t 不过（多半是备份的旧证书已过期）：{N}")
         print("   " + (chk.stderr or chk.stdout).strip()[-300:])
-        print(f"   去『17 自建 Emby』重新签一张它自己的证书即可。")
+        print(f"   去『16 自建 Emby』重新签一张它自己的证书即可。")
         return
     sh("systemctl reload nginx", check=False)
     print(f"{GRN}  ✓ 已还原：Emby 用回自己那张证书。{N}")
-    print(f"    注意它在 acme.sh 里的续期记录已经撤了，到期前记得去『17 自建 Emby』重签。")
+    print(f"    注意它在 acme.sh 里的续期记录已经撤了，到期前记得去『16 自建 Emby』重签。")
 
 _ACME_STATUS_COLOR = {"抢占中": "\033[1;31m", "没人用": "\033[1;33m",
                       "节点在用": "\033[1;32m", "Emby 在用": "\033[1;32m",
                       "别处在用": "\033[1;36m"}
 
 def cert_clean_flow():
-    """菜单 16 → 5：清理 acme.sh 里没用的旧证书记录。
+    """菜单 15 → 5：清理 acme.sh 里没用的旧证书记录。
 
        为什么值得有：acme.sh 是「登记了就一直续」的，换域名、换用途之后旧记录
        没人删。轻则占地方，重则抢占——它存着的安装路径还指着节点的证书文件，
@@ -15030,7 +15030,7 @@ def cert_clean_flow():
               f"把节点的证书重签回来。{N}")
     _ask("  按回车返回...")
 
-# ============================================================ 换域名（菜单 16 → 2）
+# ============================================================ 换域名（菜单 15 → 2）
 #
 # 域名散落在这台机的下面这些地方，漏掉任何一处的后果都长得一样：
 # 某天一半节点连不上，而日志里只有一句「连不上」，没人会往域名上想。
@@ -15317,18 +15317,18 @@ def _domain_switch_notice(new):
         doh = "" if os.path.exists(AGH_DOMAIN_FILE) else _selfdns_doh()     # 自建 DNS 有自己的域名：换节点域名不碰它
         if doh:
             out.append(("自建 DNS 的 DoH", doh,
-                        "面板 14　手机「专用DNS」/ 路由器里填的那个要改"))
+                        "面板 13　手机「专用DNS」/ 路由器里填的那个要改"))
     except Exception:
         pass
     if _agh_tls().get("enabled") == "true" and not os.path.exists(AGH_DOMAIN_FILE):   # 自建 DNS 有自己的域名就不跟着换
         try: cid = open(SELFDNS_CID_FILE).read().strip()      # 只读，没有就不生成
         except OSError: cid = ""
         out.append(("安卓专用 DNS", f"{cid}.{new}" if cid else new,
-                    "手机里改成这个；苹果描述文件重装（面板 14 → 6）"))
+                    "手机里改成这个；苹果描述文件重装（面板 13 → 6）"))
     try:
         gh = _ghrelay_prefix()
         if gh:
-            out.append(("GitHub 中转", gh, "面板 15　订阅里自动换好了；手工引用过的要改"))
+            out.append(("GitHub 中转", gh, "面板 14　订阅里自动换好了；手工引用过的要改"))
     except Exception:
         pass
     return out
@@ -15336,8 +15336,8 @@ def _domain_switch_notice(new):
 def cert_change_domain_apply(new, cf_token="", emby_keep=""):
     """换节点域名（非交互，后台跑）。成功返回 True。
 
-       只换节点这一套（仓库主人 10/31：「不要干预 emby 吧，直接做成不询问」）：Emby 在「17 自建 Emby → 7 设置 →
-       10 域名证书」、自建 DNS 在「14 → 10 更换域名证书」各自换。emby_keep：Emby 正跟节点共用这张证书（软链）时
+       只换节点这一套（仓库主人 10/31：「不要干预 emby 吧，直接做成不询问」）：Emby 在「16 自建 Emby → 7 设置 →
+       10 域名证书」、自建 DNS 在「13 → 10 更换域名证书」各自换。emby_keep：Emby 正跟节点共用这张证书（软链）时
        它的底座域名——新证书接着把 *.它 签进去，Emby 一个字节不动照样能用。
 
        顺序是有讲究的，反了会出人命：
@@ -15425,14 +15425,14 @@ def cert_change_domain_apply(new, cf_token="", emby_keep=""):
     names = [new, f"*.{new}"]
     if emby_keep and not _name_covers(names, "x." + emby_keep):
         names += [emby_keep, f"*.{emby_keep}"]
-    # 节点专用域名（14 → 4）要的 *.随机段.根域名 跟着带上（同 cert_want_names）：以前这里漏了，换完域名新证书里没有它，
-    # 私有名当场失效、节点退回公网域名，要人再去 14 → 4 选一次补签（仓库主人 11/11 真机：「证书里没有 *.xxx」）。
+    # 节点专用域名（13 → 4）要的 *.随机段.根域名 跟着带上（同 cert_want_names）：以前这里漏了，换完域名新证书里没有它，
+    # 私有名当场失效、节点退回公网域名，要人再去 13 → 4 选一次补签（仓库主人 11/11 真机：「证书里没有 *.xxx」）。
     _proot = _privdns_root()
     _pkeep = bool(_proot) and _root_domain(new) == _root_domain(_proot)
     if _pkeep and not _name_covers(names, "x." + _proot):
         names.append(f"*.{_proot}")
     # 【换到别的根域名】原来的私有名挂在旧根域名底下，带不走。私有解析开着（本机 / 外机）就在新根域名下起一个新的、
-    # 一起签进这张证书，换完直接用，不用再去 14 → 4 手动选一次（仓库主人 11/11：「检测到本机或外机DNS开启的时候
+    # 一起签进这张证书，换完直接用，不用再去 13 → 4 手动选一次（仓库主人 11/11：「检测到本机或外机DNS开启的时候
     # 也要带着把证书给刷新了，除非没有自建DNS或者是关闭的情况下就用公网的域名……手动更换也是更麻烦事」）。
     _pc = privdns_conf()
     _pname_old, _pname_new = _pc["name"], ""
@@ -15607,7 +15607,7 @@ def _other_service_names():
     return out
 
 def cert_change_domain_flow(i):
-    """菜单 16 → 2 更换节点域名。交互问完 + 把要动的东西全摆出来，确认后转后台。
+    """菜单 15 → 2 更换节点域名。交互问完 + 把要动的东西全摆出来，确认后转后台。
        只换节点这一套：Emby、有自己域名的自建 DNS 一律不问、不动（仓库主人 10/31），它们各有各的换域名入口。"""
     Y, R, GRN, N = "\033[1;33m", "\033[1;31m", "\033[1;32m", "\033[0m"
     old = node_domain()
@@ -15699,9 +15699,9 @@ def cert_change_domain_flow(i):
           f"端口 / uuid / 密码 / 路径 / short-id")
     print(f"             CDN 套用那几个节点（它们走自己的域名，见菜单 10）")
     if emby_dom:
-        print(f"             Emby（<子域>.{emby_dom}，换它在「17 自建 Emby → 7 设置 → 10 域名证书」）")
+        print(f"             Emby（<子域>.{emby_dom}，换它在「16 自建 Emby → 7 设置 → 10 域名证书」）")
     if os.path.exists(AGH_DOMAIN_FILE):
-        print(f"             自建 DNS（{_agh_domain()}，换它在「14 自建 DNS → 10 更换域名证书」）")
+        print(f"             自建 DNS（{_agh_domain()}，换它在「13 自建 DNS → 10 更换域名证书」）")
     print(f"  安全网:    先改配置再跑两个核心自带的校验，任一不过整体回滚、"
           f"服务一个都不重启；")
     print(f"             nginx -t 不过连核心一起回滚；这些全过了才去签证书，"
@@ -15713,7 +15713,7 @@ def cert_change_domain_flow(i):
     print(f"{Y}    换完会把每一条的【新值】打出来，照着去各自的配置里改一遍。{N}")
     if _agh_shares_node(old):
         # 老装法：自建 DNS 跟节点共用域名和证书，只能一起换；想分开先去 13 给它一个自己的域名
-        print(f"{Y}  ⚠ 自建 DNS 还跟节点共用这个域名，这次会一起换；想让它独立，先去「14 自建 DNS → 10 更换域名证书」{N}")
+        print(f"{Y}  ⚠ 自建 DNS 还跟节点共用这个域名，这次会一起换；想让它独立，先去「13 自建 DNS → 10 更换域名证书」{N}")
     print(f"{Y}  ⚠ 订阅地址的 host 会变，客户端要【重新导入】一次订阅，不是刷新。{N}")
     print(f"{Y}  ⚠ 重启核心会掐断代理链路，挂着本机代理连的 SSH 会断——"
           f"不用管，后台会跑完。{N}")
@@ -15729,7 +15729,7 @@ def cert_change_domain_flow(i):
                       lambda: cert_change_domain_apply(new, cf_token, emby_keep))
 
 def cert_menu():
-    """菜单 16：域名证书管理。"""
+    """菜单 15：域名证书管理。"""
     while True:
         i = cert_panel()
         _nd = node_domain()
@@ -15804,12 +15804,12 @@ def cert_fix_run():
     # 有 Cloudflare 凭据就照原样签回来；没有就不修——宁可不动，也不静默降级。
     G["domain"] = dom
     wild, why = _wildcard_wanted()
-    root = _privdns_root()                       # 节点专用域名（14 → 4）要的 *.根域名：修证书不能把它修丢
+    root = _privdns_root()                       # 节点专用域名（13 → 4）要的 *.根域名：修证书不能把它修丢
     if (wild or root) and not _acme_has_cf():
         R, N = "\033[1;31m", "\033[0m"
         print(f"{R}  ✗ 这张是泛域名证书（{why or '节点专用域名要 *.' + root}），可 acme.sh 里没存 Cloudflare 凭据，"
               f"修复只签得出单域名，没动。{N}")
-        print("    要修：『16 域名证书管理 → 1 安装证书』选泛域名、填 Cloudflare 令牌重签")
+        print("    要修：『15 域名证书管理 → 1 安装证书』选泛域名、填 Cloudflare 令牌重签")
         return
     # 续期方式必须跟【现在】的 80 端口状况对上。
     # 装机时没有 nginx，acme.sh 记下的就是 standalone（要独占 80）；可后来别的功能
@@ -16104,7 +16104,7 @@ def main_menu():
         if _left is not None and _left <= 10 * 86400:
             # 证书一过期，节点和订阅会【一起】挂，而且报错只是「连不上」，极难联想到证书
             print(f"  \033[1;31m⚠ TLS 证书{_cert_left_text(_left)}"
-                  f"——进 16 修复，否则节点和订阅会一起连不上\033[0m")
+                  f"——进 15 修复，否则节点和订阅会一起连不上\033[0m")
             print("-" * 60)
         print("  1. 节点安装（已装则可只加新协议 / 全部重装 / 删除协议）")
         print("  2. 节点链接 / 订阅")
@@ -16117,14 +16117,14 @@ def main_menu():
         print("  9. 家宽落地机（SOCKS5 出口 / 分流）")
         print("  10. CDN套用（利用CF中转，IP被墙时使用，延时比较高）")
         print("  11. 屏蔽中国域名和IP（可做白名单放行）")
-        print("  12. BT/PT 下载屏蔽（防 VPS 被投诉封机）")
-        print("  13. 网络优化（BBR/QoS 内核调优）")
-        print("  14. 自建DNS（AdGuard Home·自己的解析服务器，兼带广告过滤）")
-        print("  15. GitHub中转（规则/图标走本机·默认开，可关）")
-        print("  16. 域名证书管理（状态 / 安装 / 换域名 / 重签）")
-        print("  17. 自建Emby（网盘直链媒体服务器·不影响节点）")
-        print("  18. VPS线路检测（三网回程骨干 + IP纯净度）")
-        print("  19. 虚拟组网（Tailscale / EasyTier）")
+        print("  12. 网络优化（BBR/QoS 内核调优）")
+        print("  13. 自建DNS（AdGuard Home·自己的解析服务器，兼带广告过滤）")
+        print("  14. GitHub中转（规则/图标走本机·默认开，可关）")
+        print("  15. 域名证书管理（状态 / 安装 / 换域名 / 重签）")
+        print("  16. 自建Emby（网盘直链媒体服务器·不影响节点）")
+        print("  17. VPS线路检测（三网回程骨干 + IP纯净度）")
+        print("  18. 虚拟组网（Tailscale / EasyTier）")
+        print("  19. BT/PT 下载屏蔽（防 VPS 被投诉封机）")
         print("  20. 更新脚本（不影响节点）")
         print("  21. 更新核心（sing-box / xray）")
         print("  22. 卸载")
@@ -16147,16 +16147,16 @@ def main_menu():
         elif c == "9":   home_menu()
         elif c == "10":  cdn_menu()
         elif c == "11":  cn_block_menu()
-        elif c == "12":  bt_menu()
-        elif c == "13":  net_optimize_menu()
-        elif c == "14":  adguard_menu()
-        elif c == "15":  ghrelay_menu()
-        elif c == "16":  cert_menu()
-        elif c == "17":  media_stack_menu()
-        elif c == "18":
+        elif c == "12":  net_optimize_menu()
+        elif c == "13":  adguard_menu()
+        elif c == "14":  ghrelay_menu()
+        elif c == "15":  cert_menu()
+        elif c == "16":  media_stack_menu()
+        elif c == "17":
             if vps_check_menu():                 # 自己那一屏里选完了才回来：不用再停一下
                 continue
-        elif c == "19":  vnet_menu()
+        elif c == "18":  vnet_menu()
+        elif c == "19":  bt_menu()
         elif c == "20":  script_update_menu()
         elif c == "21":  update_cores()
         elif c == "22":  uninstall_all()
@@ -17124,7 +17124,7 @@ def install_flow():
     print("=" * 60)
     # 第一步先问域名（仓库主人 2026-12-19）：有没有域名决定后面协议怎么选——
     # 没域名的人先知道，选协议时回车默认就不带只能自签的那几个，省得选完再被劝退一轮。
-    # 证书可能是先在『16 域名证书管理』里装好的（那边不需要先有节点）。这里认出来，
+    # 证书可能是先在『15 域名证书管理』里装好的（那边不需要先有节点）。这里认出来，
     # 把域名直接摆上、回车即用，免得手打错一个字符就变成重新申请一张。
     _ci = cert_info()
     if _ci["exists"] and _ci["domain"]:
@@ -17318,7 +17318,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "cfg-auto":        # cron 每天北京 03:20：三大配置按当前模板自动更新
         cfg_auto_run()
         sys.exit(0)
-    if sys.argv[1] == "cert-fix":        # 菜单 16 转后台调这个（脱离 SSH，重启核心也断不掉）
+    if sys.argv[1] == "cert-fix":        # 菜单 15 转后台调这个（脱离 SSH，重启核心也断不掉）
         cert_fix_run()
         sys.exit(0)
     if sys.argv[1] == "node-op":         # 装/加/删协议转后台调这个（同上）

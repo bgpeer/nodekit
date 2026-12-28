@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""16 → 2「更换节点域名」不再问 Emby、不动 Emby（仓库主人 10/31：「不要干预emby吧，直接做成不询问，还是在emby设置里面
+"""15 → 2「更换节点域名」不再问 Emby、不动 Emby（仓库主人 10/31：「不要干预emby吧，直接做成不询问，还是在emby设置里面
   做一个更换域名证书的口子吧，自建DNS里面也做一个……这样他们就互相不干预了」）。
   · 流程里没有「Emby 也换成」那一问；Emby 跟节点共用证书（软链）时，新证书接着把 *.Emby底座 签进去，Emby 一个字节不动照样能用
   · 不要求给 Emby / 自建 DNS 自己的域名建记录；Emby 的底座正好是旧节点域名、又是自己一张证书时，撤旧记录别把它那条撤了
-  · 自建 DNS 还跟节点共用域名（老装法）：照旧一起换，屏上一行指到 14 → 10 先分开"""
+  · 自建 DNS 还跟节点共用域名（老装法）：照旧一起换，屏上一行指到 13 → 10 先分开"""
 import os, io, re, sys, json, tempfile, contextlib, importlib.util
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 spec = importlib.util.spec_from_file_location("x", os.path.join(ROOT, "xy-installer.py"))
@@ -51,7 +51,7 @@ check("没有「Emby 也换成」那一问，只问新域名、令牌（回车�
 check("Emby 共用节点证书：计划里带着 emby_keep（新证书接着盖住它），没有 emby_new",
       PLAN and PLAN[0].get("emby_keep") == EMBY and "emby_new" not in PLAN[0])
 check("不要求给 Emby 的子域建记录（只查节点的）", RES and all(EMBY not in d for d in RES))
-check("屏上说清 Emby 不动、在哪换", "Emby（<子域>.media.zone2.example，换它在「17 自建 Emby → 7 设置 → 10 域名证书」）" in out)
+check("屏上说清 Emby 不动、在哪换", "Emby（<子域>.media.zone2.example，换它在「16 自建 Emby → 7 设置 → 10 域名证书」）" in out)
 check("「当前关联的域名」里不列 Emby 的", "list.media.zone2.example" not in out.split("▸ 换之前")[0])
 out = flow({"emby_domain": EMBY, "emby_shared": False}, [NEW, "", "yes"])
 check("Emby 各用各的：emby_keep 为空", PLAN and PLAN[0].get("emby_keep") == "")
@@ -64,13 +64,13 @@ open(x.AGH_DOMAIN_FILE, "w").write("dns.zone3.example\n")
 x._agh_domain = lambda: "dns.zone3.example"
 ROWS.append(("dns.zone3.example", "自建 DNS 自己的证书", "ok", ["自建 DNS：DoT 853"]))
 out = flow({}, [NEW, "", "yes"])
-check("有自己域名的自建 DNS：不列、不要求建记录、屏上说在 14 → 10 换",
+check("有自己域名的自建 DNS：不列、不要求建记录、屏上说在 13 → 10 换",
       "dns.zone3.example" not in out.split("▸ 换之前")[0] and all("dns.zone3.example" not in d for d in RES)
-      and "自建 DNS（dns.zone3.example，换它在「14 自建 DNS → 10 更换域名证书」）" in out)
+      and "自建 DNS（dns.zone3.example，换它在「13 自建 DNS → 10 更换域名证书」）" in out)
 os.remove(x.AGH_DOMAIN_FILE); ROWS.pop()
 x._agh_tls = lambda: {"enabled": "true", "server_name": OLD}
 out = flow({}, [NEW, "", "yes"])
-check("老装法（自建 DNS 跟节点共用域名）：照旧一起换，一行指到 14 → 10 先分开",
+check("老装法（自建 DNS 跟节点共用域名）：照旧一起换，一行指到 13 → 10 先分开",
       "自建 DNS 还跟节点共用这个域名，这次会一起换" in out and PLAN)
 x._agh_tls = lambda: {}
 

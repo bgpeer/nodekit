@@ -71,7 +71,7 @@ chk(m._naive_front_host()[0] == "naive.example.com",
     "*.根域名 盖不住 naive.node.example.com，退到 naive.example.com")
 m.cert_names = lambda path=None: ["node.example.com"]
 host, why = m._naive_front_host()
-chk(host == "" and "盖不住" in why and "16" in why,
+chk(host == "" and "盖不住" in why and "15" in why,
     "证书只盖安装域名 → 回退并指路泛域名升级")
 
 # ── 分流布局前置：双入站 + 链接 + Caddyfile ──────────────────────────

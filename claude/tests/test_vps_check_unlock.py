@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""18 → 3 解锁检测（仓库主人 10/31：「都加上吧，再做个真解锁检测」）+ 可达性加上 Gemini / Spotify / Prime Video / HBO Max / B站港澳台。
+"""17 → 3 解锁检测（仓库主人 10/31：「都加上吧，再做个真解锁检测」）+ 可达性加上 Gemini / Spotify / Prime Video / HBO Max / B站港澳台。
   各家判断喂假返回逐个过一遍：能看 / 部分 / 不支持 / 连不上 / 页面对不上（报「?」不硬判）。"""
 import os, re, io, sys, contextlib, importlib.util
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

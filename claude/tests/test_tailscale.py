@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""菜单 19 → 虚拟组网 → 1 Tailscale 组网：装 / 加入网络 / 状态 / 退出登录 / 卸载 / 出口节点 / 保存 Auth Key / 写入三大配置开关 / 设置出口节点，
+"""菜单 18 → 虚拟组网 → 1 Tailscale 组网：装 / 加入网络 / 状态 / 退出登录 / 卸载 / 出口节点 / 保存 Auth Key / 写入三大配置开关 / 设置出口节点，
   全程不碰真服务、不联网。auth key 填一次就存进 tailscale.key（0600，只存 key 本身），
   生成三份配置时自动调用；绝不进命令行和日志。
   用到的 IP 全是首段一位数的占位（1.2.3.4 / 5.6.7.8），100.x 段的出口节点 IP
@@ -369,18 +369,18 @@ r, out = run(ts.menu, "99", "0")
 check("菜单：打了没有的编号，接着问，0 才回", r is None)
 xy = open(os.path.join(ROOT, "xy-installer.py"), encoding="utf-8").read()
 check("主菜单接上了 19 号入口（虚拟组网子菜单）",
-      "19. 虚拟组网" in xy and 'elif c == "19":  vnet_menu()' in xy
+      "18. 虚拟组网" in xy and 'elif c == "18":  vnet_menu()' in xy
       and "TAILSCALE_URL" in xy and "def tailscale_menu" in xy
       and "def vnet_menu" in xy
       and 'if c == "1":   tailscale_menu(); return' in xy
       and 'elif c == "2": easytier_menu(); return' in xy
       and "1. Tailscale 组网" in xy and "2. EasyTier 组网" in xy
-      and "19. 虚拟组网（Tailscale / EasyTier）" in xy)
+      and "18. 虚拟组网（Tailscale / EasyTier）" in xy)
 readme = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
-doc = os.path.join(ROOT, "docs", "19-tailscale.md")
-vnet_doc = os.path.join(ROOT, "docs", "19-vnet.md")
+doc = os.path.join(ROOT, "docs", "18-tailscale.md")
+vnet_doc = os.path.join(ROOT, "docs", "18-vnet.md")
 check("README 和文档都挂上了",
-      "docs/19-tailscale.md" in readme and "docs/19-vnet.md" in readme
+      "docs/18-tailscale.md" in readme and "docs/18-vnet.md" in readme
       and os.path.exists(doc) and os.path.exists(vnet_doc)
       and "auth key" in open(doc, encoding="utf-8").read())
 

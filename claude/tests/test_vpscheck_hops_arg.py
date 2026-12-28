@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """vps-check.py --hops <目标>：目标原样拼进 traceroute 命令（shell=True），只收 IP / 普通主机名的字符（11/10 全仓检查）。
-  面板 18 → 2 那条进来前验过是合法 IP；--hops 是文档里教人直接敲的（`curl … | python3 - --hops <IP>`），以前不验，
+  面板 17 → 2 那条进来前验过是合法 IP；--hops 是文档里教人直接敲的（`curl … | python3 - --hops <IP>`），以前不验，
   带 ; $ ` 空格的参数会被 shell 当命令跑。"""
 import os, io, sys, contextlib, importlib.util
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

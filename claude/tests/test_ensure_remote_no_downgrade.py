@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """ensure_remote_script 只升不降 —— 真机踩过（谷歌机 net-optimize 一进菜单就被降级）：
-  进菜单 13 会"再拉一次最新"覆盖 /etc/bgpeer/net-optimize.py，而 raw 被限流(429)回落
+  进菜单 12 会"再拉一次最新"覆盖 /etc/bgpeer/net-optimize.py，而 raw 被限流(429)回落
   jsDelivr（@main 缓存约 12h、?_t= 破不掉）→ 拿到旧副本，原来不比版本直接覆盖，把刚 curl 的
   4.5.11 又盖回 4.5.9。修法：拉到的带版本号且比本地旧，就别覆盖，保留本地新版。
 """

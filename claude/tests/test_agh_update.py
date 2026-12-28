@@ -246,12 +246,12 @@ notes = open(os.path.join(ROOT, "claude", "NOTES.md"), encoding="utf-8").read()
 check("NOTES.md 总表：01:00 AdGuard 更新【队】，排在 02:30 前面",
       "每天 01:00 | AdGuard 更新【队】" in notes
       and notes.find("每天 01:00 | AdGuard 更新") < notes.find("每月 3 日起 02:30"))
-doc = open(os.path.join(ROOT, "docs", "14-dns.md"), encoding="utf-8").read()
+doc = open(os.path.join(ROOT, "docs", "13-dns.md"), encoding="utf-8").read()
 check("文档：菜单里 12 更新、13 卸载，不再有「13 卸载」",
       "12 更新 AdGuard" in doc and "13 卸载自建DNS" in doc and "`12 卸载`" not in doc)
 check("文档：12 更新一节写清立即/自动/01:00/排队器/备份/后台 Update Now",
       "每天 **01:00**" in doc and "bgpeer-jobq" in doc and "backup-v*" in doc and "Update Now" in doc)
-doc15 = open(os.path.join(ROOT, "docs", "16-cert.md"), encoding="utf-8").read()
-check("文档 15-cert：卸载指 14 → 13", "14 → 13 卸载自建 DNS" in doc15 and "14 → 12 卸载" not in doc15)
+doc15 = open(os.path.join(ROOT, "docs", "15-cert.md"), encoding="utf-8").read()
+check("文档 15-cert：卸载指 13 → 13", "13 → 13 卸载自建 DNS" in doc15 and "13 → 12 卸载" not in doc15)
 
 print("\nALL PASS" if not bad else f"\nFAIL {bad}"); sys.exit(1 if bad else 0)

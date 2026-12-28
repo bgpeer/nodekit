@@ -206,7 +206,7 @@ if [ -n "$AF" ]; then
   echo
   if [ "${BAD:-0}" -gt 0 ]; then
     echo -e "  ${R}✗ 有 $BAD 个任务是 overwrite: true —— 就是它每天把 strm 全重写一遍。${X}"
-    echo -e "  ${Y}    进菜单 17 点『8 更新』会按新模板重写这份配置（overwrite 改成 false）。${X}"
+    echo -e "  ${Y}    进菜单 16 点『8 更新』会按新模板重写这份配置（overwrite 改成 false）。${X}"
   elif [ "${OKN:-0}" -gt 0 ]; then
     echo -e "  ${G}✓ $OKN 个任务都是 overwrite: false${X}"
     echo -e "  ${Y}    那 strm 的 mtime 还天天变就是别的东西在写，看 ④e 的分布和下面的时刻。${X}"

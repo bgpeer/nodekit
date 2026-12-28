@@ -61,7 +61,7 @@ x.read_saved_links = lambda: []
 r, out = run(x.show_links)
 check("还没装节点：照旧一句话，主菜单照旧停一下（返回的不是 True）", "还没有节点" in out and r is not True)
 
-print("二、18 VPS 线路检测")
+print("二、17 VPS 线路检测")
 x.public_ip = lambda: "1.2.3.4"; x.public_ip6 = lambda: ""
 x.VPSCHK_LAST = f"{tmp}/none.json"
 x.ensure_remote_script = lambda url, local: True

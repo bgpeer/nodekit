@@ -118,7 +118,7 @@ check("只有自建DNS 没卸掉：Emby 的证书照撤、自建DNS 的留着",
       and "⚠ 自建DNS 没卸掉，面板留着" in out)
 FAIL.clear(); FAIL.add("xan")
 r, out = menu("5", "yes", "", "0")
-check("内核没换回去（/boot 里没有系统内核可回 / 脚本没跑成）：点名、面板留着（13 → 4 还能再卸）",
+check("内核没换回去（/boot 里没有系统内核可回 / 脚本没跑成）：点名、面板留着（12 → 4 还能再卸）",
       "BBRv3 内核 没卸掉" in out and ("core", True) in CALLS and r != "EXIT")
 FAIL.clear()
 r, out = menu("5", "yes", "")

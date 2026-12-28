@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""菜单 13 第 7 项「当前」写清效果 —— 仓库主人 10/26：「应该在后面写上 开 =阀值生效 / 关 =纯fq模式」；
+"""菜单 12 第 7 项「当前」写清效果 —— 仓库主人 10/26：「应该在后面写上 开 =阀值生效 / 关 =纯fq模式」；
    固定 cake / 纯暴力发包不跑守护，写明不生效。"""
 import os, sys, importlib.util
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

@@ -38,7 +38,7 @@
 # 用法：
 #   python3 <(curl -fsSL https://raw.githubusercontent.com/bgpeer/nodekit/main/net-optimize.py)
 #   或落盘后: python3 /usr/local/sbin/net-optimize.py
-#   （也可从 bgpeer 管理面板「13 网络优化」一键调用）
+#   （也可从 bgpeer 管理面板「12 网络优化」一键调用）
 # ==============================================================================
 
 import argparse
@@ -2134,7 +2134,7 @@ def setup_adaptive_qos():
             iface = detect_outbound_iface()
             if iface and have_cmd("tc"):
                 reset_root_qdisc(iface)
-                echo(f"  ✅ 出口 {iface} 用 fq（自适应切换：关，菜单 13 → 7 可开）")
+                echo(f"  ✅ 出口 {iface} 用 fq（自适应切换：关，菜单 12 → 7 可开）")
             config_set("GAME_QOS_SCHEME", "none", only_if_exists=True)
             config_set("ADAPTIVE_QOS_MODE", "adaptive", only_if_exists=True)
         _remember_adaptive()
@@ -2197,9 +2197,9 @@ WantedBy=multi-user.target
 
 
 def cmd_adaptive_toggle(on):
-    """菜单 13 → 7：只开 / 关自适应切换，不重跑整套优化（不动 sysctl、不碰 nginx / sing-box）。"""
+    """菜单 12 → 7：只开 / 关自适应切换，不重跑整套优化（不动 sysctl、不碰 nginx / sing-box）。"""
     if not os.path.isfile(CONFIG_FILE):
-        echo("⚠️ 还没跑过网络优化，先在菜单 13 选 1 / 2 / 3 跑一次")
+        echo("⚠️ 还没跑过网络优化，先在菜单 12 选 1 / 2 / 3 跑一次")
         return
     self_install()          # 守护进程的 ExecStart 指向 SCRIPT_PATH，先把这一版落到那儿
     cfg = config_read()
@@ -2222,7 +2222,7 @@ def cmd_adaptive_toggle(on):
 
 # === 自适应 QoS 守护（--daemon 入口）===
 class AdaptiveQoS:
-    """自动根据出口流量切换 抢带宽(fq) ↔ 游戏低延迟(cake/prio)。可选，默认关（菜单 13 → 7）。"""
+    """自动根据出口流量切换 抢带宽(fq) ↔ 游戏低延迟(cake/prio)。可选，默认关（菜单 12 → 7）。"""
 
     def __init__(self, conf):
         self.iface = conf["iface"]
@@ -3691,7 +3691,7 @@ def _xanmod_reboot_prompt(assume_yes):
 
 
 def cmd_xanmod(assume_yes=False):
-    """菜单 13 → 4「换 BBRv3 内核（XanMod）」。每种结果屏上一行 ✔ / ⚠。"""
+    """菜单 12 → 4「换 BBRv3 内核（XanMod）」。每种结果屏上一行 ✔ / ⚠。"""
     cc_key = "net.ipv4.tcp_congestion_control"
     rel = _uname().release
     done = sorted((k for k in _boot_kernels() if "xanmod" in k), key=_kver)
@@ -3913,7 +3913,7 @@ def svc_state(unit, want_on=True):
         if act == "active":
             yellow(f"  - {unit}: enabled={en}, active={act}（设置是关，却在跑）")
         else:
-            echo(f"  - {unit}: 关（按设置，菜单 13 → 7 可开）")
+            echo(f"  - {unit}: 关（按设置，菜单 12 → 7 可开）")
         return
     (green if act == "active" else yellow)(f"  - {unit}: enabled={en}, active={act}")
 
@@ -3981,7 +3981,7 @@ def _fq_fix():
         return f"这是容器（{kind}），跟宿主机共用内核，队列改不了"
     if kernel_has("NET_SCH_FQ") == "n":
         return f"这台内核（{_uname().release}）没编进 fq，装模块没用，要用得换内核"
-    return "再跑一次「13 网络优化」就换上"
+    return "再跑一次「12 网络优化」就换上"
 
 
 def probe_path_mtu_quick():
@@ -4292,7 +4292,7 @@ def cmd_check():
         elif aggressive:
             echo("  ℹ️ 纯暴力发包：固定 fq + 激进参数，不切换")
         else:
-            green("  ✅ 出口用 fq 按流公平（自适应切换：关，菜单 13 → 7 可开）")
+            green("  ✅ 出口用 fq 按流公平（自适应切换：关，菜单 12 → 7 可开）")
 
     # 老版本 DSCP 残留（4.5.17 起不再打；再跑一次优化或重启就清掉）
     if any(ipt_count(c, PAT_EF) + ipt_count(c, PAT_AF41) for c in V4_CMDS + V6_CMDS if have_cmd(c)):
@@ -4589,7 +4589,7 @@ def cmd_check():
         if m and m.group(1) != VERSION:
             yellow(f"⚠️ 已安装的版本：v{m.group(1)}（{SCRIPT_PATH}）—— 和上面不一致")
             echo("   开机恢复 / QoS 守护 / 月度 nginx 升级跑的是【已安装的那份】。")
-            echo("   跑一次完整优化（菜单 13 选 1/2/3）就会同步过去。")
+            echo("   跑一次完整优化（菜单 12 选 1/2/3）就会同步过去。")
         elif m:
             green(f"✅ 已安装的版本：v{m.group(1)}（一致）")
     elif os.path.isfile("/usr/local/sbin/net-optimize-ultimate.sh"):
@@ -4636,7 +4636,7 @@ def main():
     g.add_argument("--self-update", action="store_true",
                    help="只把脚本本体更到最新，不重跑优化、不碰服务（月度 cron 调）")
     g.add_argument("--adaptive", choices=["on", "off"],
-                   help="自适应切换（守护进程）开关：只改这一项，不重跑整套优化（菜单 13 → 7 调）")
+                   help="自适应切换（守护进程）开关：只改这一项，不重跑整套优化（菜单 12 → 7 调）")
     g.add_argument("--apply-profile", action="store_true",
                    help="只按节点画像刷新保留端口（xy-installer 在节点变了时调；不重跑优化、不重启服务）")
     g.add_argument("--version", action="store_true", help="打印版本号")
