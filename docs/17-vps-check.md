@@ -1,6 +1,6 @@
 [← 返回主页](../README.md#目录)
 
-# 18. VPS线路检测
+# 17. VPS线路检测
 
 拉本仓库的 `vps-check.py` 跑一遍体检，纯 stdlib、无第三方依赖（`traceroute` 缺了会自己
 apt/yum/apk 装）。两个按钮：

@@ -145,7 +145,7 @@
 - 端到端测试 `test_netprofile_e2e.py` 在 `unshare --mount --net` 里跑真脚本、真内核参数（/etc 那几个目录盖 tmpfs），
   不碰本机；改保留端口相关的逻辑先跑它。
 
-## 节点私有解析（14 → 4，10/28 起）
+## 节点私有解析（13 → 4，10/28 起）
 
 - 三选一存在 `/etc/bgpeer/privdns.json`（0600）：`self`（本机当 DNS 机）/ `remote`（本机节点交给外机解析）/ `off`。
   remote 的机器在 `.links` 末尾多一行 `#privdns 私有名 外机DoH`；主机只认节点链接前缀（`aggregated_links`、`cloud_ports`），
@@ -183,13 +183,13 @@
 ## 三个换域名的入口（10/31 起互不干预）
 
 仓库主人：「不要干预emby吧，直接做成不询问，还是在emby设置里面做一个更换域名证书的口子吧，自建DNS里面也做一个……这样他们就互相不干预了」。
-- **节点** `16 → 2 更换节点域名`（xy-installer `cert_change_domain_flow` / `cert_change_domain_apply`）：不问 Emby、不动 Emby。
+- **节点** `15 → 2 更换节点域名`（xy-installer `cert_change_domain_flow` / `cert_change_domain_apply`）：不问 Emby、不动 Emby。
   Emby 跟节点共用证书（软链）时传 `emby_keep`，新证书接着签 `*.Emby底座`；Emby 底座正好是旧节点域名又是自己一张证书时，
-  `_acme_forget(old, keep=("*.old",))` 别把它那条撤了。老装法自建 DNS（`_agh_shares_node`）照旧跟着换，屏上指到 14 → 10 先分开。
-- **自建 DNS** `14 → 10 更换域名证书`（adguard-dns `change_domain` / `_change_domain_apply`）：签新 + `*.新` → 装 `/etc/ssl/agh` →
+  `_acme_forget(old, keep=("*.old",))` 别把它那条撤了。老装法自建 DNS（`_agh_shares_node`）照旧跟着换，屏上指到 13 → 10 先分开。
+- **自建 DNS** `13 → 10 更换域名证书`（adguard-dns `change_domain` / `_change_domain_apply`）：签新 + `*.新` → 装 `/etc/ssl/agh` →
   `_agh_tls_retarget` 改 yaml（服务器名、证书路径、清掉贴进去的证书正文）→ 重启等 DoT → 不行整体放回。老装法从这里分出来，
   节点证书不碰。订阅里写着它就叫主脚本 `selfdns-refresh`（老主脚本不认就不叫）。10/31 拿真 AdGuard v0.107.79 跑过改写后的 yaml：DoT 起来、SNI `ID.新域名` 给的是新证书。
-- **11/11 仓库主人真机走通 `16 → 2`**（日本机，同根域名换子域名，Emby 另一张证书）：签证书、改 nginx、重写链接都成；查出两处已修——
+- **11/11 仓库主人真机走通 `15 → 2`**（日本机，同根域名换子域名，Emby 另一张证书）：签证书、改 nginx、重写链接都成；查出两处已修——
   换完那一屏「订阅地址」印的是 xy-sub 的 unit 正文（现在印三种订阅新地址 + `.links` 地址）；节点专用域名的 `*.随机段.根域名` 没跟着签
   （`cert_change_domain_apply` 自己拼 names，漏了 `_privdns_root`，是「五个地方都带着它」之外的第六处）。
   **换完客户端里吃证书的协议全 Timeout、reality / CDN 正常 = 客户端（或聚合它的主机）手里还是旧链接**：订阅和 `.links` 的地址都换了 host，
@@ -200,7 +200,7 @@
   **换节点域名时私有解析跟着走**（仓库主人：「检测到本机或外机 DNS 开启的时候也要带着把证书给刷新了……手动更换也是更麻烦事」）：
   同根域名 → 沿用原私有名、多签它的泛域名；换了根域名 → 在新根域名下起新私有名一起签、存进 privdns.json、nginx 里旧的换新的
   （新根域名有 `*.根` 泛解析就不起、屏上 ⚠）；私有解析关着 / `.internal` 的不管。换根域名这条只有模拟测试，没真机走过。
-- **Emby** `17 → 7 设置 → 10 域名证书`（media-stack `emby_domain_menu`）：见上面 media-stack 地图。IP:端口 装的不在这里改（要重建容器）。
+- **Emby** `16 → 7 设置 → 10 域名证书`（media-stack `emby_domain_menu`）：见上面 media-stack 地图。IP:端口 装的不在这里改（要重建容器）。
 
 ## 卸载（菜单 22，11/09 起）
 
@@ -244,7 +244,7 @@
   10/29 实测走通：DMIT 加 AAAA 后 TCP 节点全绿。卡过的一步是**手机没 IPv6**（Termux 关代理后 `curl -6` 查本机地址的国内站没结果）——
   手机 APN 协议改 IPv4/IPv6、开关一次飞行模式就有了；FlClash 设置里也有个 IPv6 开关会盖掉订阅里的 `ipv6: true`。
   17 有 IPv6 回程了（v1.1.165）：DMIT 实测 IPv6 去联通 / 移动走 CMIN2(AS58807)、去电信走 163。我先凭前缀说成 CMI，错了——线路判定只信逐跳 ASN。
-- **节点专用域名（14 → 4）真机第一次走通**（10/29 DMIT）：一路踩了三个坑，都已修——
+- **节点专用域名（13 → 4）真机第一次走通**（10/29 DMIT）：一路踩了三个坑，都已修——
   1. 节点域名是根域名的子域时，`*.根域名` 盖住它，Let's Encrypt 拒签「redundant with a wildcard」→ 名字改成 `随机.随机段.根域名`、证书签 `*.随机段.根域名`；
   2. 传给 acme.sh 的名字按现有证书顺序（`*.dom` 在前），新证书进了 `*.dom_ecc`，`install-cert -d dom` 导出老证书 → 签发时 dom 排第一；
   3. 服务端 httpupgrade / xhttp 写了 host 就校验 Host，节点专用域名被拒「bad host」→ 服务端不写 host，老配置开的时候去掉。

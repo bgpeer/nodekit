@@ -4,7 +4,7 @@
   · 队列一律优先 fq（BBR 标准搭档）；fq_pie 改成显式开关；「抢带宽」档 pfifo_fast 也换成 fq
   · conntrack 加 tcp_be_liberal=1（开机会无条件加 INVALID→DROP，跨境乱序会误丢合法包）
   · 删 MPTCP（节点不建 MPTCP 套接字，纯空转）、删 DSCP 打标（方向不对、公网清零），并清老残留
-  · 自适应守护改成可选、默认关：1/2 档守护关着时出口交还 fq；菜单 13 加「7 自适应切换」开关
+  · 自适应守护改成可选、默认关：1/2 档守护关着时出口交还 fq；菜单 12 加「7 自适应切换」开关
 """
 import os, re, sys, io, json, logging, tempfile, contextlib, importlib.util
 logging.raiseExceptions = False      # 守护进程的 syslog 在容器里没有 /dev/log，别刷噪音
@@ -153,7 +153,7 @@ n.config_set = lambda k, v, only_if_exists=False: calls.append((k, str(v)))
 os.remove(n.CONFIG_FILE)
 with contextlib.redirect_stdout(io.StringIO()) as o:
     n.cmd_adaptive_toggle(True)
-check("没跑过优化：只提示，不动", calls == [] and "先在菜单 13" in o.getvalue())
+check("没跑过优化：只提示，不动", calls == [] and "先在菜单 12" in o.getvalue())
 open(n.CONFIG_FILE, "w").write("ADAPTIVE_QOS_MODE=adaptive\nADAPTIVE_QOS_THRESHOLD=20971520\n")
 calls.clear()
 with contextlib.redirect_stdout(io.StringIO()):
@@ -175,7 +175,7 @@ check("CLI 有 --adaptive on|off 并分发到 cmd_adaptive_toggle",
 mv = tuple(int(x) for x in re.findall(r"\d+", re.search(r'^VERSION = "([\d.]+)"', src, re.M).group(1)))
 check("VERSION ≥ 4.5.17", mv >= (4, 5, 17))
 
-# ── 9. 主脚本：菜单 13 第 7 项、阈值读 config、旧版守卫 ──────────────────────────
+# ── 9. 主脚本：菜单 12 第 7 项、阈值读 config、旧版守卫 ──────────────────────────
 x = load("xy", "xy-installer.py")
 real_adaptive = x._netopt_adaptive          # 菜单测试会把它换成桩，守卫测试要用真的
 x.NETOPT_CONFIG = f"{tmp}/xy-config"; x.NETOPT_ADAPTIVE = f"{tmp}/xy-aq.json"
@@ -199,7 +199,7 @@ x._netopt_adaptive = lambda on: ad.append(on)
 it = iter(["7", "0"]); x._ask = lambda q="": next(it)
 with contextlib.redirect_stdout(io.StringIO()):
     x.net_optimize_menu()
-check("菜单 13 有「7. 自适应切换（守护进程）　当前：关 = 纯 fq 模式」",
+check("菜单 12 有「7. 自适应切换（守护进程）　当前：关 = 纯 fq 模式」",
       (7, "自适应切换（守护进程）", "关 = 纯 fq 模式") in items)
 check("1/2 档守护关时，当前档位后面标「· 切换关」", any("切换关" in str(v) for _, v in kvs))
 check("选 7（当前关）→ 打开", ad == [True])

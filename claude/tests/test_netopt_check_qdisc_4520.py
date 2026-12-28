@@ -81,7 +81,7 @@ check("[3] 实际挂的是 fq：✅ 出口用 fq", "✅ 出口用 fq 按流公�
 o = check_screen(MQ_CODEL)
 w = next((l for l in o.splitlines() if "出口实际是" in l), "")
 check(f"[3] 实际挂的不是 fq：⚠ 照实说、叫重跑（{w.strip()}）",
-      "mq（每个队列 fq_codel，共 2 个），不是 fq" in w and "再跑一次「13 网络优化」就换上" in w and "✅ 出口用 fq" not in o)
+      "mq（每个队列 fq_codel，共 2 个），不是 fq" in w and "再跑一次「12 网络优化」就换上" in w and "✅ 出口用 fq" not in o)
 o = check_screen(MQ_CODEL, cfg_text="# CONFIG_NET_SCH_FQ is not set\n", default_qdisc="fq_codel")
 w = next((l for l in o.splitlines() if "出口实际是" in l), "")
 check(f"[3] 内核没编进 fq：说要换内核，不叫人重跑（{w.strip()}）", "要用得换内核" in w and "再跑一次" not in w)

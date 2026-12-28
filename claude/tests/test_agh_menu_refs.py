@@ -35,7 +35,7 @@ with contextlib.redirect_stdout(b):
 out = re.sub(r"\033\[[0-9;]*m", "", b.getvalue())
 check("网页向导那一屏：两处都指「菜单 7」改端口，没有「选 5 改」", out.count("回菜单选 7 改") == 2 and "选 5 改" not in out)
 check("菜单 5 里指卸载：回上级菜单选 13", "回上级菜单选 13" in src and "回上级菜单选 12" not in src)
-check("证书出岔子那行：卸了重装是 14 → 1", "卸了重装（14 → 1）" in src and "12 → 1" not in src)
+check("证书出岔子那行：卸了重装是 13 → 1", "卸了重装（13 → 1）" in src and "12 → 1" not in src)
 check("install() 里「已经装过了」那行照旧指 13 卸载、10 换域名", "先『13 卸载』再装" in src and "『10 更换域名证书』" in src)
 check("粘的 CF 令牌进命令行一律 shlex.quote，不手写单引号",
       not re.search(r"(?<!SAVED_)CF_Token='\{", src) and src.count("CF_Token={shlex.quote(") >= 4)
@@ -58,9 +58,9 @@ check("换令牌：带引号 / 空格的不写进 account.conf（acme.sh 把它�
 txt, out = replace("AbC_123-xyz")
 check("换令牌：正常的照旧换、别的设置不动", "SAVED_CF_Token='AbC_123-xyz'" in txt and "LOG_LEVEL=1" in txt and "已更新" in out)
 
-doc = open(os.path.join(ROOT, "docs", "14-dns.md"), encoding="utf-8").read()
+doc = open(os.path.join(ROOT, "docs", "13-dns.md"), encoding="utf-8").read()
 check("文档：整体卸载指主菜单 22（不是早先的 17 / 20），换域名指菜单 11",
-      "主菜单 `21 卸载`" in doc and "主菜单 `22 → 5`" in doc and "主菜单 `17`" not in doc and "主菜单 `20 卸载`" not in doc
+      "主菜单 `22 卸载`" in doc and "主菜单 `22 → 5`" in doc and "主菜单 `17`" not in doc and "主菜单 `20 卸载`" not in doc
       and "换域名 = 卸了重装" not in doc)
 
 print("\nALL PASS" if not bad else f"\nFAIL {bad}"); sys.exit(1 if bad else 0)

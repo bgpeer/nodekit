@@ -222,7 +222,7 @@ x.acme_hijackers = lambda keep="": []
 RUNS.clear()
 with quiet():
     x.cert_fix_run()
-check(f"「16 → 修复证书」重签：DNS 验证、带着 *.{ROOTD}（{RUNS[-1][:90] if RUNS else ''}）",
+check(f"「15 → 修复证书」重签：DNS 验证、带着 *.{ROOTD}（{RUNS[-1][:90] if RUNS else ''}）",
       RUNS and "--dns dns_cf" in RUNS[-1] and f"-d '{W3}'" in RUNS[-1] and "--standalone" not in RUNS[-1])
 acct(False)
 RUNS.clear()

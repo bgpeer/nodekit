@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """重装后中转跟着换、菜单显示新端口 —— 仓库主人 10/20：删光节点重装，订阅换了新端口，
-  「15 GitHub 中转」还显示旧端口和老 token，让人误会。
+  「14 GitHub 中转」还显示旧端口和老 token，让人误会。
   ① 重装是后台进程跑的、新端口写进文件，前台菜单缓存着旧端口 → sub_port() 每次先读文件。
   ② 重装（build_subscription new_token=True）中转 token 一起换，而且在生成配置之前换（配置里规则 / 图标走中转）。
   平时刷新配置（new_token=False）中转 token 和端口都不动。

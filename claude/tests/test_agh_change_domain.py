@@ -164,8 +164,8 @@ open(a.BGP_DIR + "/xy-installer.py", "w").write('if x == "selfdns-refresh": pass
 out = go(["", "y"], mode="self")
 check("写进订阅了：叫主脚本 selfdns-refresh 重生成", any("selfdns-refresh" in c for c in RUN))
 check("当 DNS 机：确认前红字一行说外机要重新粘贴；换完给出那一行",
-      "外机要到「14 → 4 → 2」重新粘贴本机新的 DNS 地址" in out
-      and "外机「14 → 4 → 2」重新粘贴这一行\nhttps://dns.zone.example:10443/dns-query/xyabc123" in out)
+      "外机要到「13 → 4 → 2」重新粘贴本机新的 DNS 地址" in out
+      and "外机「13 → 4 → 2」重新粘贴这一行\nhttps://dns.zone.example:10443/dns-query/xyabc123" in out)
 reset()
 open(a.SELFDNS_FLAG, "w").write("1")
 open(a.BGP_DIR + "/xy-installer.py", "w").write("old\n")

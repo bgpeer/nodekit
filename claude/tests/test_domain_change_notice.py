@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""更换节点域名（16 → 2）真机走了一遍后查出的两处（仓库主人 11/11 的截图）：
+"""更换节点域名（15 → 2）真机走了一遍后查出的两处（仓库主人 11/11 的截图）：
   一、换完那一屏「订阅地址」底下印的是 xy-sub 的 systemd unit 正文（[Unit] / ExecStart=…），新地址反而没有。
       现在印三种订阅的新地址；本机节点链接地址（.links）也列出来——聚合了本机的机器存的还是旧域名，要去换。
-  二、节点专用域名（14 → 4）要的 *.随机段.根域名 没跟着签进新证书，换完私有名当场失效、要人再去选一次补签。
+  二、节点专用域名（13 → 4）要的 *.随机段.根域名 没跟着签进新证书，换完私有名当场失效、要人再去选一次补签。
 """
 import os, re, ast, sys, importlib.util
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -54,7 +54,7 @@ ns.update(new="n2.example.org", _privdns_root=lambda: "")
 exec(re.sub(r"(?m)^    ", "", seg[:seg.index("\n", seg.index("names.append(f\"*.{_proot}\")"))]), ns)
 check("没开节点专用域名：照旧只签两个", ns["names"] == ["n2.example.org", "*.n2.example.org"])
 
-print("三、换到别的根域名：私有解析开着就在新根域名下起一个新的私有名、一起签（不用再去 14 → 4 手动选）")
+print("三、换到别的根域名：私有解析开着就在新根域名下起一个新的私有名、一起签（不用再去 13 → 4 手动选）")
 src = open(os.path.join(ROOT, "xy-installer.py"), encoding="utf-8").read()
 fn = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef) and n.name == "cert_change_domain_apply")
 body = ast.get_source_segment(src, fn)
