@@ -55,7 +55,7 @@ AGH_FILTER_EASYLIST_NAME = "EasyList"
 AGH_FILTER_ADS_URL = "https://raw.githubusercontent.com/bgpeer/rules/adguard/ads.txt"
 AGH_FILTER_ADS_NAME = "规则集"
 
-# 跟 xy-installer.py 同一套（菜单 13 是子进程跑本文件，主脚本那份管不到这里）
+# 跟 xy-installer.py 同一套（菜单 14 是子进程跑本文件，主脚本那份管不到这里）
 # 【菜单编号统一高亮】（独占一行的「  3. xx」和并排的「1. a   2. b」都算）仓库主人：「像这种被选项数字 0-20 可以做成高亮的吗，包括里面的选项数字，所有的只要是被选项
 # 数字都变成高亮……跟下面的 bgpeer 一样的颜色」。不去改几十处菜单代码：屏幕上每一行「行首空格 + 1~2 位数字 + 点 +
 # 空格」的，数字那段换成 bgpeer 同色（粗体绿 1;32）。只在直接印到终端时上色 —— 进日志 / 管道 / 测试的照旧是纯文本。
@@ -487,7 +487,7 @@ def _own_cert_remove(dom):
 # ── 菜单 10 更换域名证书（仓库主人 10/31：「自建DNS里面也做一个更换域名证书的口子吧，避免以后要用，这样他们就互相不干预了」）──
 # 换的是自建 DNS 对外的那个域名和它的证书：DoT / DoH / 安卓专用 DNS 的主机名都是它。后台设置、过滤规则、允许的客户端、
 # 节点私有解析的映射都不动。老装法（跟节点共用域名、共用 /etc/ssl/sb 那张）也从这里分出来：换完它有自己的域名和证书，
-# 节点证书一个字节不碰，以后「15 → 2 更换节点域名」也就碰不到它了。
+# 节点证书一个字节不碰，以后「16 → 2 更换节点域名」也就碰不到它了。
 # 顺序：先签新证书（只签不装，签不下来什么都没动）→ 备份 → 装到自己的路径、核一遍名字 → 改 AdGuardHome.yaml 的
 # 加密那段 → 重启、等 DoT 端口起来 → 起不来整体放回去。成了才撤旧域名那张的续期、刷新订阅。
 
@@ -580,7 +580,7 @@ def change_domain():
     if os.path.exists(SELFDNS_FLAG):
         print("  订阅里的自建 DNS 地址：自动换，客户端刷新订阅就行")
     if _privdns_mode() == "self":
-        print(_hl("1;31", "  ⚠ 外机要到「13 → 4 → 2」重新粘贴本机新的 DNS 地址，不粘的话它们被藏的节点连不上"))
+        print(_hl("1;31", "  ⚠ 外机要到「14 → 4 → 2」重新粘贴本机新的 DNS 地址，不粘的话它们被藏的节点连不上"))
     print("  不动：后台账号和设置、过滤规则、允许的客户端、节点证书" + ("" if own else "（从这次起 DNS 用自己的证书）"))
     if _ask("  确认更换? [y/N]: ").strip().lower() not in ("y", "yes"):
         print("  已取消，没改"); return
@@ -658,7 +658,7 @@ def _change_domain_apply(dom, acme, env=""):
     ui_url("DoH 地址", f"https://{dom}:{_doh_port()}/dns-query/{cid}" if cid else f"https://{dom}:{_doh_port()}/dns-query")
     if _privdns_mode() == "self":
         print()
-        ui_url("外机「13 → 4 → 2」重新粘贴这一行", f"https://{dom}:{_doh_port()}/dns-query/{cid}")
+        ui_url("外机「14 → 4 → 2」重新粘贴这一行", f"https://{dom}:{_doh_port()}/dns-query/{cid}")
     ui_tip("苹果手机重装描述文件（菜单 6）；Cloudflare 里旧的那两条记录确认没别的用处再删" if old_own
            else "苹果手机重装描述文件（菜单 6）；节点域名的记录还在用，别删")
     return True
@@ -793,7 +793,7 @@ def _agh_apply_settings(user, pw, port=None):
        域名 / 证书 / ClientID 全部从本机配置实时取（_domain() / _crt() / _key() /
        _selfdns_clientid()），绝不写死；密码只在内存里用这一次，不写文件、不打日志。
        顺序：先签好证书才能开加密；允许的客户端只在泛域名证书就绪后才设，不然安卓
-       专用 DNS 会被挡（见 docs/13-dns.md）。某一步失败只报一行 ⚠、其余继续，
+       专用 DNS 会被挡（见 docs/14-dns.md）。某一步失败只报一行 ⚠、其余继续，
        返回「加密 + 上游 DNS」两项都成了才算 True；失败了照旧按「2 使用方法」手动填。
     """
     G, Y, N = "\033[1;32m", "\033[1;33m", "\033[0m"
@@ -1008,7 +1008,7 @@ def _install_cert_guarded(acme, dom, reload_hook, what=""):
             sh(f"systemctl restart {svc}")
         print(f"     {'' if not what else what + '未生效。'}"
               f"节点域名和本机 sub.host 可能对不上，"
-              f"到主面板『15 域名证书管理』看一眼。")
+              f"到主面板『16 域名证书管理』看一眼。")
         return False
     for b in bak.values():
         try: os.remove(b)
@@ -1448,7 +1448,7 @@ def dot_clientid():
         return
     if _own_domain():                                     # 自己那张装的时候就带 *.域名；没有说明证书出了岔子
         print(f"  {R}⚠ 自建 DNS 自己的证书里没有 *.{dom}{N}")
-        ui_tip("菜单 10 换个域名，或卸了重装（13 → 1），都会重签"); return
+        ui_tip("菜单 10 换个域名，或卸了重装（14 → 1），都会重签"); return
     print(f"  会把 acme 证书重签成同时覆盖 {G}{dom}{N} 和 {G}*.{dom}{N}。")
     print(f"  AdGuard 的证书路径不用改（还是 {ACME_CRT}），新证书是旧的超集，节点不受影响。")
     print(f"\n  {Y}需要你先准备两样：{N}")
@@ -1536,7 +1536,7 @@ def _write_clientid(new):
 
 def _rotate_clientid():
     """菜单 5 → 3「更换 ClientID」：一键生成新 ID，白名单 + 订阅一起换。
-       主脚本菜单 13 → 3 → 2 也有换 ID，但只换文件 + 订阅，白名单要手动去后台加新删旧；
+       主脚本菜单 14 → 3 → 2 也有换 ID，但只换文件 + 订阅，白名单要手动去后台加新删旧；
        这里把那两步也接上（调 AdGuard 接口，不用进浏览器）。
        顺序跟主脚本 rotate_selfdns_clientid 一个道理：先把新 ID【加】进白名单（旧的先留着），
        再写文件、刷新订阅，最后才把旧 ID 从白名单删掉——反过来做中间会有一段时间连不上。
@@ -2278,7 +2278,7 @@ def uninstall(refresh_sub=True, assume_yes=False):
 
        各项彼此独立、按「先撤依赖它的，再撤它本身」排序，中间某项失败不影响后面：证书
        重签失败原证书原封不动，本机解析还原不通会自动退回能用的状态。
-       assume_yes：主脚本 21 → 5「全部卸载」调（那边已经输过 yes），不再列清单、不再问。"""
+       assume_yes：主脚本 22 → 5「全部卸载」调（那边已经输过 yes），不再列清单、不再问。"""
     G = "\033[1;32m"; N = "\033[0m"
     if not _installed():
         print("  没检测到 AdGuard Home，无需卸载。"); return
@@ -3496,7 +3496,7 @@ def menu():
 
 def main():
     act = sys.argv[1] if len(sys.argv) > 1 else ""
-    if act in ("remove", "uninstall"):               # 主脚本菜单 21 调：remove = 订阅整个删了 / 节点不在，不用刷新订阅；
+    if act in ("remove", "uninstall"):               # 主脚本菜单 22 调：remove = 订阅整个删了 / 节点不在，不用刷新订阅；
         # uninstall = 节点还在，订阅里的 DoH、私有解析一起撤；--yes = 全部卸载那边已经输过 yes，不再问
         uninstall(refresh_sub=(act == "uninstall"), assume_yes="--yes" in sys.argv[2:])
     elif act == "update":                            # cron 每天 01:00 调：不问问题，结果进日志

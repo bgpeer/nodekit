@@ -83,10 +83,10 @@ check("域名证书 → 10、Emby 账号 → 12、OpenList 账号 → 13", '"""�
       and '"""「7 设置 → 13」：OpenList 管理员' in SRC)
 xy = open(os.path.join(ROOT, "xy-installer.py"), encoding="utf-8").read()
 check("节点面板里指路 Emby 域名证书的那句也改了", "7 设置 → 10 域名证书" in xy and "7 设置 → 12 域名证书" not in xy)
-doc = open(os.path.join(ROOT, "docs", "16-emby.md"), encoding="utf-8").read()
+doc = open(os.path.join(ROOT, "docs", "17-emby.md"), encoding="utf-8").read()
 check("文档：设置那一节按新编号列", "`10 域名证书`（见下）/ `11 浏览器弹框账号` / `12 Emby 账号` / `13 OpenList 账号`" in doc
       and "`7 设置 → 10 域名证书`" in doc and "| `7 设置 → 11` |" in doc and "| `7 设置 → 12` |" in doc and "| `7 设置 → 13` |" in doc)
-c15 = open(os.path.join(ROOT, "docs", "15-cert.md"), encoding="utf-8").read()
+c15 = open(os.path.join(ROOT, "docs", "16-cert.md"), encoding="utf-8").read()
 check("文档 15-cert 里指路也改了", "7 设置 → 10 域名证书" in c15 and "7 设置 → 12 域名证书" not in c15)
 
 print("四、版本号")

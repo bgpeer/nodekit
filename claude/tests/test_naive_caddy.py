@@ -71,7 +71,7 @@ chk(m._naive_front_host()[0] == "naive.example.com",
     "*.根域名 盖不住 naive.node.example.com，退到 naive.example.com")
 m.cert_names = lambda path=None: ["node.example.com"]
 host, why = m._naive_front_host()
-chk(host == "" and "盖不住" in why and "15" in why,
+chk(host == "" and "盖不住" in why and "16" in why,
     "证书只盖安装域名 → 回退并指路泛域名升级")
 
 # ── 分流布局前置：双入站 + 链接 + Caddyfile ──────────────────────────
@@ -329,7 +329,7 @@ chk("naive.example.com" not in _cf and "naive.example.com" not in _stream_txt
     and "naive.node.example.com" not in _stream_txt,
     "① Caddy/stream 里没有公开体系 naive 子域名")
 # 老版 Caddyfile（站点只有子域名、缺 catch-all）：进面板/cron 自愈同步，
-# 菜单 19 更新后不用删加 naive。本地 caddy 2.6.2 实测老写法 h2 CONNECT
+# 菜单 20 更新后不用删加 naive。本地 caddy 2.6.2 实测老写法 h2 CONNECT
 # 回空 200、根本不进后端（naive-tcp Timeout），新写法才转到后端。
 open(m.CADDY_CONF, "w").write(
     "https" + f"://{PRIV_NAIVE}:{m.CADDY_PORT} {{\n}}\n")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""面板 2 和 17：做完一项留在这一屏接着选，回车 / 0 直接回主菜单（仓库主人 11/11：
+"""面板 2 和 18：做完一项留在这一屏接着选，回车 / 0 直接回主菜单（仓库主人 11/11：
   「这个不要显示直接回退到主页」「17 VPS 网络检测里面也是检测完了应该也是可以选择的，要回主页回车也是可以回去的」）。
   以前刷新完三大配置 / 检测完一项就印「按回车返回主菜单...」，想接着做还得从主菜单再进一次。
 """
@@ -61,7 +61,7 @@ x.read_saved_links = lambda: []
 r, out = run(x.show_links)
 check("还没装节点：照旧一句话，主菜单照旧停一下（返回的不是 True）", "还没有节点" in out and r is not True)
 
-print("二、17 VPS 线路检测")
+print("二、18 VPS 线路检测")
 x.public_ip = lambda: "1.2.3.4"; x.public_ip6 = lambda: ""
 x.VPSCHK_LAST = f"{tmp}/none.json"
 x.ensure_remote_script = lambda url, local: True

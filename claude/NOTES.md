@@ -48,7 +48,7 @@
 | 每天 01:00 | AdGuard 更新【队】 | adguard-dns | AdGuard（DNS 断一两秒） |
 | 每月 3 日起 02:30 | 镜像自动更新（本月没成就第二天再试，只在 02:00–03:00 起头）【队】 | media-stack | Emby 那几个容器 |
 | 每天 02:50 | 节点脚本自更新【队】 | xy-installer | 无 |
-| 每天 02:55 | 屏蔽规则 + 放行名单更新【队】（先换本地 cn-block.py 副本，名单 / 规则集有变化才动；菜单 10 → 5 → 2 可关） | cn-block | sing-box（有变化时） |
+| 每天 02:55 | 屏蔽规则 + 放行名单更新【队】（先换本地 cn-block.py 副本，名单 / 规则集有变化才动；菜单 11 → 5 → 2 可关） | cn-block | sing-box（有变化时） |
 | 每天 03:00 | whitelist-inject（mack-a 共存用，没装就没有；不进队） | vps-net | 规则变了才重启 mack-a 的 xray |
 | 每月 1 日 03:05 | 网络优化脚本自更新【队】（排在 nginx 升级前；新调优参数要手动重跑优化） | net-optimize | 自适应 QoS（出口闲着时） |
 | 每月 1 日 03:10 | nginx 升级【队】 | net-optimize | nginx |
@@ -145,7 +145,7 @@
 - 端到端测试 `test_netprofile_e2e.py` 在 `unshare --mount --net` 里跑真脚本、真内核参数（/etc 那几个目录盖 tmpfs），
   不碰本机；改保留端口相关的逻辑先跑它。
 
-## 节点私有解析（13 → 4，10/28 起）
+## 节点私有解析（14 → 4，10/28 起）
 
 - 三选一存在 `/etc/bgpeer/privdns.json`（0600）：`self`（本机当 DNS 机）/ `remote`（本机节点交给外机解析）/ `off`。
   remote 的机器在 `.links` 末尾多一行 `#privdns 私有名 外机DoH`；主机只认节点链接前缀（`aggregated_links`、`cloud_ports`），
@@ -183,13 +183,13 @@
 ## 三个换域名的入口（10/31 起互不干预）
 
 仓库主人：「不要干预emby吧，直接做成不询问，还是在emby设置里面做一个更换域名证书的口子吧，自建DNS里面也做一个……这样他们就互相不干预了」。
-- **节点** `15 → 2 更换节点域名`（xy-installer `cert_change_domain_flow` / `cert_change_domain_apply`）：不问 Emby、不动 Emby。
+- **节点** `16 → 2 更换节点域名`（xy-installer `cert_change_domain_flow` / `cert_change_domain_apply`）：不问 Emby、不动 Emby。
   Emby 跟节点共用证书（软链）时传 `emby_keep`，新证书接着签 `*.Emby底座`；Emby 底座正好是旧节点域名又是自己一张证书时，
-  `_acme_forget(old, keep=("*.old",))` 别把它那条撤了。老装法自建 DNS（`_agh_shares_node`）照旧跟着换，屏上指到 13 → 10 先分开。
-- **自建 DNS** `13 → 10 更换域名证书`（adguard-dns `change_domain` / `_change_domain_apply`）：签新 + `*.新` → 装 `/etc/ssl/agh` →
+  `_acme_forget(old, keep=("*.old",))` 别把它那条撤了。老装法自建 DNS（`_agh_shares_node`）照旧跟着换，屏上指到 14 → 10 先分开。
+- **自建 DNS** `14 → 10 更换域名证书`（adguard-dns `change_domain` / `_change_domain_apply`）：签新 + `*.新` → 装 `/etc/ssl/agh` →
   `_agh_tls_retarget` 改 yaml（服务器名、证书路径、清掉贴进去的证书正文）→ 重启等 DoT → 不行整体放回。老装法从这里分出来，
   节点证书不碰。订阅里写着它就叫主脚本 `selfdns-refresh`（老主脚本不认就不叫）。10/31 拿真 AdGuard v0.107.79 跑过改写后的 yaml：DoT 起来、SNI `ID.新域名` 给的是新证书。
-- **11/11 仓库主人真机走通 `15 → 2`**（日本机，同根域名换子域名，Emby 另一张证书）：签证书、改 nginx、重写链接都成；查出两处已修——
+- **11/11 仓库主人真机走通 `16 → 2`**（日本机，同根域名换子域名，Emby 另一张证书）：签证书、改 nginx、重写链接都成；查出两处已修——
   换完那一屏「订阅地址」印的是 xy-sub 的 unit 正文（现在印三种订阅新地址 + `.links` 地址）；节点专用域名的 `*.随机段.根域名` 没跟着签
   （`cert_change_domain_apply` 自己拼 names，漏了 `_privdns_root`，是「五个地方都带着它」之外的第六处）。
   **换完客户端里吃证书的协议全 Timeout、reality / CDN 正常 = 客户端（或聚合它的主机）手里还是旧链接**：订阅和 `.links` 的地址都换了 host，
@@ -200,9 +200,9 @@
   **换节点域名时私有解析跟着走**（仓库主人：「检测到本机或外机 DNS 开启的时候也要带着把证书给刷新了……手动更换也是更麻烦事」）：
   同根域名 → 沿用原私有名、多签它的泛域名；换了根域名 → 在新根域名下起新私有名一起签、存进 privdns.json、nginx 里旧的换新的
   （新根域名有 `*.根` 泛解析就不起、屏上 ⚠）；私有解析关着 / `.internal` 的不管。换根域名这条只有模拟测试，没真机走过。
-- **Emby** `16 → 7 设置 → 10 域名证书`（media-stack `emby_domain_menu`）：见上面 media-stack 地图。IP:端口 装的不在这里改（要重建容器）。
+- **Emby** `17 → 7 设置 → 10 域名证书`（media-stack `emby_domain_menu`）：见上面 media-stack 地图。IP:端口 装的不在这里改（要重建容器）。
 
-## 卸载（菜单 21，11/09 起）
+## 卸载（菜单 22，11/09 起）
 
 - 1 代理主体 / 2 网络优化 / 3 自建DNS / 4 自建Emby 各卸各的，都交给那个模块自己的卸载（`_run_module` 拉最新脚本跑它的
   `uninstall` / `remove` / `--reset`）；5 全部卸载要打 `yes`，模块各自的确认用 `--yes` 免掉（adguard-dns `remove --yes`、
@@ -244,7 +244,7 @@
   10/29 实测走通：DMIT 加 AAAA 后 TCP 节点全绿。卡过的一步是**手机没 IPv6**（Termux 关代理后 `curl -6` 查本机地址的国内站没结果）——
   手机 APN 协议改 IPv4/IPv6、开关一次飞行模式就有了；FlClash 设置里也有个 IPv6 开关会盖掉订阅里的 `ipv6: true`。
   17 有 IPv6 回程了（v1.1.165）：DMIT 实测 IPv6 去联通 / 移动走 CMIN2(AS58807)、去电信走 163。我先凭前缀说成 CMI，错了——线路判定只信逐跳 ASN。
-- **节点专用域名（13 → 4）真机第一次走通**（10/29 DMIT）：一路踩了三个坑，都已修——
+- **节点专用域名（14 → 4）真机第一次走通**（10/29 DMIT）：一路踩了三个坑，都已修——
   1. 节点域名是根域名的子域时，`*.根域名` 盖住它，Let's Encrypt 拒签「redundant with a wildcard」→ 名字改成 `随机.随机段.根域名`、证书签 `*.随机段.根域名`；
   2. 传给 acme.sh 的名字按现有证书顺序（`*.dom` 在前），新证书进了 `*.dom_ecc`，`install-cert -d dom` 导出老证书 → 签发时 dom 排第一；
   3. 服务端 httpupgrade / xhttp 写了 host 就校验 Host，节点专用域名被拒「bad host」→ 服务端不写 host，老配置开的时候去掉。
@@ -254,7 +254,7 @@
 ## 写测试 / 改更新路径时记着（11/10 全仓检查）
 
 - **脚本换自己的四条路都是「先 compile、版本不比本机旧才换」**：02:50 `_auto_self_update`、`bgpeer` 命令（`BGPEER_WRAPPER`）、
-  模块脚本 `ensure_remote_script`、菜单 19 → 1 `update_script`（最后这条 11/10 才补上）。`fetch_url` 会退到 jsDelivr（缓存最长
+  模块脚本 `ensure_remote_script`、菜单 20 → 1 `update_script`（最后这条 11/10 才补上）。`fetch_url` 会退到 jsDelivr（缓存最长
   12 小时）和公共反代，拿到旧版 / 半截 / 报错页都有可能；再加更新入口照这个规矩。
 - **`claude/` 里的占位写法有测试把关**（`test_claude_folder.py`）：IP 只能是首段一位数的（`1.2.3.4`）或 127.0.0.1，
   网址的主机名要以 `.example` 结尾（`https://wl.example/…`），RFC 5737 那几个网段、`example.com` 都会被当成泄漏拦下。
@@ -284,11 +284,11 @@
   `write_atomic` 的临时文件名带了线程号（多线程同时写不会把半截文件顶上去）。**这条单独上的，等仓库主人实测「退出后进度刷新」；
   他说不对就先退这个 PR。** 没解决的：调用方自己「读一项 → 改 → 存回去」的（`heal_gate_busy`、`heal_fail` 这类）两个进程同改
   同一项还是会丢一边，那些本来就带时间戳、会自己恢复，没动。
-- **CDN 量子加密（9 → 6）11/11 对过一遍逻辑，没毛病**（`test_cdn_quantum.py`，以前一个测试都没有）：开关时的内核 / 钥匙 / 配置、失败还原、
+- **CDN 量子加密（10 → 6）11/11 对过一遍逻辑，没毛病**（`test_cdn_quantum.py`，以前一个测试都没有）：开关时的内核 / 钥匙 / 配置、失败还原、
   链接和三种订阅。真连接没测——容器里下得到 xray / mihomo，但跑下载来的二进制会被拦，别再试。
   CDN 优选的测速是在 VPS 上测 VPS→CF 边缘；CF 的 IP 是任播的，同一个 IP 从手机连到的是另一个机房，VPS 上测的快慢不代表手机上的。
   真正按手机这头挑的是客户端对那 5 条候选做的 URLTest，或者用户自己在本地测完走「2 手动填」。
-  「9 → 2 → 6 只测延时」（11/11 加，`lat_only`）：不下载，延时最低的一批复测 3 次取中间值；结果里 `mbps` 是 None，用到它的地方要判。
+  「10 → 2 → 6 只测延时」（11/11 加，`lat_only`）：不下载，延时最低的一批复测 3 次取中间值；结果里 `mbps` 是 None，用到它的地方要判。
 - cn-block：菜单 1 关掉 = `remove_cn_block(keep_cfg=True)`，状态文件留着（enabled=false）；菜单 6 / 命令行 `remove` 才删状态。
 
 - **OpenList 的几件事（11/12 读它的源码对的，容器里起不了真的）**：登录失败按来访 IP 计数，5 次锁 5 分钟（脚本所有登录是同一个 IP，
@@ -376,7 +376,7 @@
   没动的是：固定服务名 / 常量路径 / 内部算出来的端口（int）和 iptables 规则、vnstat 网卡名这类内部值，
   以及 `takeover` 按固定清单删服务/目录 —— 它们到不了用户输入，动了反而容易改坏。
 
-## 家宽落地机（菜单 22，12/28 批准先做架构、无家宽 IP 未真机验证）
+## 家宽落地机（菜单 9，12/28 批准先做架构、无家宽 IP 未真机验证）
 
 - 入站 = shadowsocks（tag `home-egress-in`，aes-256-gcm）：无域名/证书/SNI 依赖，三种 443 布局、
   私有 DNS 隐藏域名、聚合全兼容；ss:// 链接走现有管线（为此补了 proto_key ss、sing-box 出站转换、
