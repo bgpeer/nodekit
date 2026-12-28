@@ -6489,15 +6489,12 @@ def _mihomo_privdns(tpl, nodes):
        自定义模板没写的，写进 nameserver-policy（没有 proxy-server-nameserver 时，mihomo 解析节点地址走默认那套，
        带 nameserver-policy）。两样都没有就说一行：这份里被藏的节点连不上。
 
-       还要管普通流量（浏览器打开私有名看伪装站）：proxy-server-nameserver-policy 只管
-       拨号到节点服务器那一步，浏览器请求走的是 nameserver-policy + rules。私有名在公网
-       没有记录，而 nameserver-policy 里有「+.根域名 → 国内 DoH」（_mihomo_direct_dns
-       给自己域名写的）、rules 里 gfw/geolocation-!cn 又排在直连后缀规则前面——不补的话
-       浏览器打开 naive 隐藏子域名不是被送进代理（出口机解析不到私有名）、就是直连时
-       拿国内 DoH 查无此名，两种都是连接重置（真机 2026-12-27：naive-tcp 通、伪装站
-       打不开；本地 caddy 实测 GET h1/h2 都正常，断在客户端这一侧）。补两样：
-       nameserver-policy 里私有名精确条目指它的 DNS（精确名压过 +.根域名），
-       rules 最前面 DOMAIN,私有名,DIRECT（自己的私有名不许被分流规则送走）。"""
+       只管拨号到节点服务器那一步，不给普通流量开路（仓库主人 2026-12-28：「假域名
+       本来就不允许被解析的，只允许他解析节点」）：不在 nameserver-policy 里另加私有名
+       精确条目、不在 rules 里加 DOMAIN,私有名,DIRECT，浏览器 / App 打开隐藏域名
+       解析不到、打不开是设计如此。兜底路写进 nameserver-policy 的那一份是拨号用的
+       （没 proxy-server-nameserver 时节点地址走默认那套），不是浏览器通路，保留。
+       #1258 曾给普通流量补过这两样，已按上面这句撤掉。"""
     used = _privdns_used(nodes)
     if not used:
         return tpl
@@ -6525,31 +6522,15 @@ def _mihomo_privdns(tpl, nodes):
     if not done:
         print("  ⚠ mihomo 模板里没有 proxy-server-nameserver / nameserver-policy，被藏的节点这份里连不上")
         return tpl
-    # 普通流量：nameserver-policy 精确条目（上面若是写进 nameserver-policy 的兜底路，
-    # 条目已经在里面，逐个查过再补，不重复）
-    m = re.search(r"(?m)^([ \t]*)nameserver-policy:[ \t]*$", tpl)
-    if m:
-        block = tpl[m.end():_yaml_block_end(tpl, m, m.group(1))]
-        nxt = re.match(r"\n([ \t]+)\S", tpl[m.end():])
-        ind = nxt.group(1) if nxt and len(nxt.group(1)) > len(m.group(1)) else m.group(1) + "  "
-        add = "".join(f'\n{ind}"{n}": ["{u}"]' for n, u in used.items() if f'"{n}":' not in block)
-        if add:
-            tpl = tpl[:m.end()] + add + tpl[m.end():]
-    # 普通流量：rules 最前面直连（排在 reject/gfw/geolocation 前面，自己的私有名先判）
-    m = re.search(r"(?m)^([ \t]*)rules:[ \t]*$", tpl)
-    if m:
-        nxt = re.match(r"\n([ \t]*)-[ \t]", tpl[m.end():])
-        ind = nxt.group(1) if nxt else m.group(1) + "  "
-        add = "".join(f"\n{ind}- DOMAIN,{n},DIRECT" for n in used
-                      if f"DOMAIN,{n},DIRECT" not in tpl)
-        if add:
-            tpl = tpl[:m.end()] + add + tpl[m.end():]
     return tpl
 
 def _sb_privdns(cfg, nodes):
     """sing-box：每台 DNS 机加一个 DoH 服务器（写法同 _sb_selfdns：模板里的 bootstrap 解析它的域名、走直连——
        走代理就成了「连节点要先解析、解析又要连节点」的套娃；自定义模板怎么挑见 _sb_dns_dial），被藏的节点各自用
-       domain_resolver 指过去（sing-box 1.12 起的出站字段；不指的话走 route.default_domain_resolver 那台国内 DNS，私有名查不到）。"""
+       domain_resolver 指过去（sing-box 1.12 起的出站字段；不指的话走 route.default_domain_resolver 那台国内 DNS，私有名查不到）。
+       只管拨号，不给普通流量开路（仓库主人 2026-12-28：「假域名本来就不允许被解析的，
+       只允许他解析节点」）：不往 dns.rules / route.rules 里加私有名条目，浏览器打开
+       隐藏域名解析不到是设计如此。#1258 曾补过这两样，已撤掉。"""
     used = _privdns_used(nodes)
     if not used:
         return
@@ -6586,35 +6567,6 @@ def _sb_privdns(cfg, nodes):
             # 照样拿 route.default_domain_resolver（阿里）去解，私有名查不到、被藏的节点全不通；
             # 改成 {"server": "privdns"} 就通（10/30 仓库主人真机实测）。两种写法文档里等价，1.12 起都认
             o["domain_resolver"] = {"server": tag_of[used[o["server"]]]}
-    # 普通流量（浏览器打开私有名看伪装站）同 mihomo 那边：domain_resolver 只管拨号到
-    # 节点服务器，浏览器请求走 dns.rules + route.rules，不补的话私有名被默认 DNS
-    # 查无此名或被分流送进代理（出口机解析不到），连接重置。dns 规则插最前（压过
-    # fakeip/规则集，先给真实 IP），route 规则插在 sniff/hijack-dns 那几条动作规则
-    # 后面、其余分流规则前面，判直连。
-    by_url = {}
-    for n, u in used.items():
-        by_url.setdefault(u, []).append(n)
-    drules = dns.get("rules")
-    if not isinstance(drules, list):
-        drules = dns["rules"] = []
-    for u, names in by_url.items():
-        if not any(isinstance(r, dict) and r.get("domain") == names for r in drules):
-            drules.insert(0, {"domain": names, "server": tag_of[u]})
-    route = cfg.get("route")
-    if isinstance(route, dict) and isinstance(route.get("rules"), list):
-        tags = {o.get("tag") for o in cfg.get("outbounds", []) if isinstance(o, dict)}
-        direct_tag = "🎯直连" if "🎯直连" in tags else \
-            next((t for t in tags if t and "直连" in str(t)), "")
-        if direct_tag:
-            rule = {"domain": list(used), "outbound": direct_tag}
-            if rule not in route["rules"]:
-                pos = 0
-                for r in route["rules"]:
-                    if isinstance(r, dict) and r.get("action") in ("sniff", "route-options", "hijack-dns"):
-                        pos += 1
-                    else:
-                        break
-                route["rules"].insert(pos, rule)
 
 SB_NODE_DNS = "nodedns"
 
