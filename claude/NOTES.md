@@ -375,3 +375,16 @@
   （`ensure_acme`、`cert_install_apply`、换域名、撤证书、下载 `_dl`、sing-box 版本号那几处）。
   没动的是：固定服务名 / 常量路径 / 内部算出来的端口（int）和 iptables 规则、vnstat 网卡名这类内部值，
   以及 `takeover` 按固定清单删服务/目录 —— 它们到不了用户输入，动了反而容易改坏。
+
+## 家宽落地机（菜单 22，12/28 批准先做架构、无家宽 IP 未真机验证）
+
+- 入站 = shadowsocks（tag `home-egress-in`，aes-256-gcm）：无域名/证书/SNI 依赖，三种 443 布局、
+  私有 DNS 隐藏域名、聚合全兼容；ss:// 链接走现有管线（为此补了 proto_key ss、sing-box 出站转换、
+  小火箭 ss 配置行——小火箭行格式未 iPhone 核实）。出站 tag `home-egress`（sb socks / xray socks）。
+- 分流开关默认关 = 按入站；开 = 按目标域名/IP 段，两核都注入。优先级 BT > cn-block > 家宽 > 直出。
+  BT 关时若家宽分流开，sniff/sniffing 要留（`_bt_apply_*` 已互让）。UDP 默认关 = 入站 TCP only +
+  分流命中 UDP reject/block，绝不直出；落地机挂不回退。
+- 状态 `home-egress.json` 0600（凭据/规则/入站端口密码）；重装钩子 `home_reapply()` 在 bt_reapply 后；
+  增删协议按 tag 保留家宽入站；删除/卸载清状态文件（已进 _NODE_OWNED/_PRIV_FILES）。
+- 本地模拟：claude/tests/test_home_egress.py 起假 SOCKS5 服务端测认证/转发/错密码/UDP；
+  真机待仓库主人买家宽后验证（出口 IP、UDP、长连接）。

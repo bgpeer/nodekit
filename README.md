@@ -58,6 +58,7 @@ curl -fsSL https://cdn.jsdelivr.net/gh/bgpeer/nodekit@main/xy-installer.py -o /t
 - [19. 更新脚本（不影响节点）](docs/19-update-script.md)
 - [20. 更新核心（sing-box / xray）](docs/20-update-core.md)
 - [21. 卸载](docs/21-uninstall.md)
+- [22. 家宽落地机（SOCKS5 出口 / 分流）](docs/22-home-egress.md)
 - [附：Nginx 是共用件](docs/nginx.md)
 
 ---
