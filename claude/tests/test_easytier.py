@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""菜单 18 → 虚拟组网 → 2 EasyTier 组网：装 / 配 / 状态 / 开机自启 / 卸载，全程不碰真服务、不联网。
+"""菜单 19 → 虚拟组网 → 2 EasyTier 组网：装 / 配 / 状态 / 开机自启 / 卸载，全程不碰真服务、不联网。
   用到的 IP 全是首段一位数的占位（1.2.3.4 / 5.6.7.8），网址只有 github.com，
   免得 test_claude_folder.py 当成安装人信息拦下来。
 """
@@ -385,25 +385,25 @@ PEERS_JSON["text"] = '[{"cost": "Local", "hostname": "self", "ipv4": "5.6.7.8/24
 r, out = run(et.menu, "9", "0")
 check("菜单：打了没有的编号，接着问，0 才回", r is None)
 xy = open(os.path.join(ROOT, "xy-installer.py"), encoding="utf-8").read()
-check("主菜单接上了 18 号入口（虚拟组网子菜单）",
-      "18. 虚拟组网" in xy and 'c == "18"' in xy
+check("主菜单接上了 19 号入口（虚拟组网子菜单）",
+      "19. 虚拟组网" in xy and 'c == "19"' in xy
       and "EASYTIER_URL" in xy and "def easytier_menu" in xy
       and "TAILSCALE_URL" in xy and "def tailscale_menu" in xy
       and "def vnet_menu" in xy)
-check("主菜单 18/19/20/21：印的字和分发对得上，写反了就红",
-      'elif c == "18":  vnet_menu()' in xy
-      and 'elif c == "19":  script_update_menu()' in xy
-      and 'elif c == "20":  update_cores()' in xy
-      and 'elif c == "21":  uninstall_all()' in xy
-      and "19. 更新脚本" in xy and "20. 更新核心" in xy and "21. 卸载" in xy)
+check("主菜单 19/20/21/22：印的字和分发对得上，写反了就红",
+      'elif c == "19":  vnet_menu()' in xy
+      and 'elif c == "20":  script_update_menu()' in xy
+      and 'elif c == "21":  update_cores()' in xy
+      and 'elif c == "22":  uninstall_all()' in xy
+      and "20. 更新脚本" in xy and "21. 更新核心" in xy and "22. 卸载" in xy)
 check("虚拟组网子菜单：1 进 Tailscale，2 进 EasyTier，0 返回（两个入口都在）",
       'if c == "1":   tailscale_menu(); return' in xy
       and 'elif c == "2": easytier_menu(); return' in xy
       and "1. Tailscale 组网" in xy and "2. EasyTier 组网" in xy)
 readme = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
-doc = os.path.join(ROOT, "docs", "18-easytier.md")
+doc = os.path.join(ROOT, "docs", "19-easytier.md")
 check("README 和文档都挂上了",
-      "docs/18-easytier.md" in readme and os.path.exists(doc)
+      "docs/19-easytier.md" in readme and os.path.exists(doc)
       and "11010" in open(doc, encoding="utf-8").read())
 
 print("\nALL PASS" if not bad else f"\nFAIL {bad}"); sys.exit(1 if bad else 0)

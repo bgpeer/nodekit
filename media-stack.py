@@ -14571,7 +14571,7 @@ def do_update(from_menu=False, auto=False):
         # 【把"我是从菜单进来的"这件事带过去】re-exec 会把当前进程整个换掉，调用栈
         # 连同"跑完该回哪儿"一起没了。用命令行那条 update 参数的话，新进程做完就
         # 退出 —— 用户按回车直接被弹回外层的 bgpeer 主菜单，而他明明是在
-        # 「15 自建 Emby」里面点的更新，本该回到那个子菜单。
+        # 「17 自建 Emby」里面点的更新，本该回到那个子菜单。
         os.environ["MS_SELF_UPDATED"] = "1"
         os.execv(sys.executable,
                  [sys.executable, me, "update-menu" if from_menu else "update"])
@@ -14839,7 +14839,7 @@ def do_update(from_menu=False, auto=False):
 
 
 def do_uninstall(assume_yes=False):
-    """卸载媒体栈。assume_yes：节点面板 20 → 5「全部卸载」调（那边已经输过 yes、红字写明一切回到初始状态），
+    """卸载媒体栈。assume_yes：节点面板 22 → 5「全部卸载」调（那边已经输过 yes、红字写明一切回到初始状态），
        不再问、安装目录（配置和 strm）一起删。"""
     require_root()
     install_dir = ms_install_dir()
@@ -27838,7 +27838,7 @@ def params_menu():
 
 # ---- 「7 设置 → 10」域名证书：换 Emby 自己的底座域名 ----
 # 仓库主人 10/31：「不要干预emby吧，直接做成不询问，还是在emby设置里面做一个更换域名证书的口子吧……这样他们就互相不干预了，
-# 改动有点大做好一点哦」。节点「15 → 2」不再带着 Emby 走，Emby 在这里自己换：
+# 改动有点大做好一点哦」。节点「16 → 2」不再带着 Emby 走，Emby 在这里自己换：
 #   · emby. / list. / home. 三个站点挂在新底座下面；证书 *.新底座 自己一张（acme.sh 记录名 *.底座，续期自己 reload nginx），
 #     原来跟节点共用一张（软链）的，换完就是各用各的
 #   · 吃这个域名的还有：OpenList 对外地址（AutoFilm 的 public_url、MediaWarp 换直链问的那个地址、OpenList 的网站 URL）、

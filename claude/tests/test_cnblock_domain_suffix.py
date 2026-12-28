@@ -61,7 +61,7 @@ check("注释写明点边界语义、核过的版本、别加「.」别换 domai
       and "别在前面加" in near and "别换成 domain" in near)
 
 print("三、文档的说法跟写法一致")
-doc = open(os.path.join(ROOT, "docs", "10-cn-block.md"), encoding="utf-8").read()
+doc = open(os.path.join(ROOT, "docs", "11-cn-block.md"), encoding="utf-8").read()
 check("文档：填 example.com，子域都放行；notexample.com 不会误命中",
       "和它的所有子域" in doc and "notexample.com" in doc and "不会" in doc)
 

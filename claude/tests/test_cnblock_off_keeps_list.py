@@ -95,7 +95,7 @@ check("remove --yes：规则撤掉、状态文件删掉", not os.path.exists(cb.
       and [r["tag"] for r in json.load(open(SB))["route"]["rule_set"]] == ["mine"])
 
 print("四、文档 / 样板跟着改")
-doc = open(os.path.join(ROOT, "docs", "10-cn-block.md"), encoding="utf-8").read()
+doc = open(os.path.join(ROOT, "docs", "11-cn-block.md"), encoding="utf-8").read()
 check("文档：1 关了名单留着；6 卸载会先确认", "关了放行名单、自定义链接、单条放行都留着" in doc and "会先确认，默认否" in doc)
 tpl = open(os.path.join(ROOT, "whitelist-template.py"), encoding="utf-8").read()
 check("样板里的时刻、菜单路径是现在的（02:55、5 规则更新 → 1 立即更新），不再说「必须是 raw 链接」",

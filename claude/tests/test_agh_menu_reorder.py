@@ -71,6 +71,6 @@ src = open(os.path.join(ROOT, "adguard-dns.py"), encoding="utf-8").read()
 check("屏上不再指向旧编号（选 4 腾53 / 选 7 自检 / 选 9 手机实测 / 『2 卸载』）",
       not re.search(r"选 ?4 腾|选 ?7 自检|选 9 手机实测|『2 卸载』|『4 腾出", src))
 xy = open(os.path.join(ROOT, "xy-installer.py"), encoding="utf-8").read()
-check("主脚本里指向自建 DNS 的编号跟着改（13 → 4 / 13 自建DNS → 5 / 本菜单 9 自检）",
+check("主脚本里指向自建 DNS 的编号跟着改（14 → 4 / 14 自建DNS → 5 / 本菜单 9 自检）",
       "13 → 11" not in xy and "自建DNS → 8" not in xy and "本菜单 7 自检" not in xy and "本菜单 9 自检" in xy)
 print("\nALL PASS" if not bad else f"\nFAIL {bad}"); sys.exit(1 if bad else 0)

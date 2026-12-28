@@ -3,7 +3,7 @@
   顺序：先把新 ID 加进白名单（旧的先留着）→ 写文件、刷新订阅 → 再把旧 ID 从白名单删掉；
   密码不对或白名单加新失败，文件一个字节都不动；订阅刷新失败整套退回。
   测试里只用 example.com / 127.0.0.1 / xy 开头的假 ID，不出现任何真实用户信息。
-  主脚本菜单 13 → 3 → 2 也有换 ID，但只换文件 + 订阅、白名单要手动，这里把白名单也接上。
+  主脚本菜单 14 → 3 → 2 也有换 ID，但只换文件 + 订阅、白名单要手动，这里把白名单也接上。
 """
 import os, io, sys, json, tempfile, contextlib, importlib.util
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

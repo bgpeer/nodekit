@@ -2,7 +2,7 @@
 # tailscale.py —— 一键装 Tailscale、进 tailnet（多台机器一个虚拟内网）
 # 独立文件，nodekit 主脚本(xy-installer.py)通过子进程调用：
 #   python3 tailscale.py            交互菜单（安装 / 加入网络 / 状态 / 退出登录 / 卸载 / 出口节点 / 保存 Auth Key / 写入三大配置开关 / 设置出口节点）
-#   python3 tailscale.py remove --yes     菜单 21 那边调：整套撤干净
+#   python3 tailscale.py remove --yes     菜单 22 那边调：整套撤干净
 #
 # 定位：Tailscale 是中心协调的 mesh VPN（WireGuard 底子）：装客户端、登同一个
 #   账号，机器之间就用 100.64.0.0/10 的内网 IP 互访，不用开端口、不用自己搭服务器。
@@ -52,7 +52,7 @@ TS_INSTALL_URL = "https://tailscale.com/install.sh"   # 官方安装脚本
 
 HTTP_UA = "curl/8.5.0"                    # 出网一律用中性 UA，不报家门
 
-# 跟 xy-installer.py / adguard-dns.py 同一套（菜单 18 是子进程跑本文件，主脚本那份管不到这里）
+# 跟 xy-installer.py / adguard-dns.py 同一套（菜单 19 是子进程跑本文件，主脚本那份管不到这里）
 # 【菜单编号统一高亮】（独占一行的「  3. xx」和并排的「1. a   2. b」都算）仓库主人：「像这种被选项数字 0-20 可以做成高亮的吗，包括里面的选项数字，所有的只要是被选项
 # 数字都变成高亮……跟下面的 bgpeer 一样的颜色」。不去改几十处菜单代码：屏幕上每一行「行首空格 + 1~2 位数字 + 点 +
 # 空格」的，数字那段换成 bgpeer 同色（粗体绿 1;32）。只在直接印到终端时上色 —— 进日志 / 管道 / 测试的照旧是纯文本。
@@ -759,7 +759,7 @@ def menu():
 
 def main():
     act = sys.argv[1] if len(sys.argv) > 1 else ""
-    if act in ("remove", "uninstall"):               # 菜单 21 那边以后要接就调这个；
+    if act in ("remove", "uninstall"):               # 菜单 22 那边以后要接就调这个；
         # --yes = 已经输过 yes，不再问
         uninstall(assume_yes="--yes" in sys.argv[2:])
     else:

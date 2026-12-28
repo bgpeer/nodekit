@@ -2,7 +2,7 @@
 # easytier.py —— 一键组 EasyTier 虚拟内网（多台 VPS 在一个内网里互访）
 # 独立文件，nodekit 主脚本(xy-installer.py)通过子进程调用：
 #   python3 easytier.py            交互菜单（安装 / 配置组网 / 状态 / 开机自启 / 卸载）
-#   python3 easytier.py remove --yes     菜单 21 那边调：整套撤干净
+#   python3 easytier.py remove --yes     菜单 22 那边调：整套撤干净
 #
 # 定位：把几台 VPS 连成一个虚拟局域网（默认 10.144.0.0/24），互相用内网 IP 访问。
 #   - EasyTier 是去中心化 mesh VPN：没有中心服务器，节点之间自己打洞直连，打不通才走中继；
@@ -31,7 +31,7 @@ ET_DEFAULT_IP1 = "10.144.0.1"             # 首节点默认内网 IP
 ET_DEFAULT_IP2 = "10.144.0.2"             # 加入节点默认内网 IP
 HTTP_UA = "curl/8.5.0"                    # 出网一律用中性 UA，不报家门
 
-# 跟 xy-installer.py / adguard-dns.py 同一套（菜单 18 是子进程跑本文件，主脚本那份管不到这里）
+# 跟 xy-installer.py / adguard-dns.py 同一套（菜单 19 是子进程跑本文件，主脚本那份管不到这里）
 # 【菜单编号统一高亮】（独占一行的「  3. xx」和并排的「1. a   2. b」都算）仓库主人：「像这种被选项数字 0-20 可以做成高亮的吗，包括里面的选项数字，所有的只要是被选项
 # 数字都变成高亮……跟下面的 bgpeer 一样的颜色」。不去改几十处菜单代码：屏幕上每一行「行首空格 + 1~2 位数字 + 点 +
 # 空格」的，数字那段换成 bgpeer 同色（粗体绿 1;32）。只在直接印到终端时上色 —— 进日志 / 管道 / 测试的照旧是纯文本。
@@ -466,8 +466,8 @@ def _autostart_toggle():
         print("  ✔ 开机自启已开")
 
 def uninstall(assume_yes=False):
-    """整套撤干净：服务 + 二进制 + 配置和密钥。菜单 21 的 5 全部卸载暂不调它（那边的
-       1/5～5/5 排好了，动编号要连测试一起改），先在菜单 18 里自己卸；以后要接再接。"""
+    """整套撤干净：服务 + 二进制 + 配置和密钥。菜单 22 的 5 全部卸载暂不调它（那边的
+       1/5～5/5 排好了，动编号要连测试一起改），先在菜单 19 里自己卸；以后要接再接。"""
     if not _installed() and not os.path.exists(ET_CONF) and not os.path.exists(ET_UNIT) \
             and not os.path.exists(ET_TOML):
         print("  EasyTier 没装，不用卸。")
@@ -618,7 +618,7 @@ def menu():
 
 def main():
     act = sys.argv[1] if len(sys.argv) > 1 else ""
-    if act in ("remove", "uninstall"):               # 菜单 21 那边以后要接就调这个；
+    if act in ("remove", "uninstall"):               # 菜单 22 那边以后要接就调这个；
         # --yes = 已经输过 yes，不再问
         uninstall(assume_yes="--yes" in sys.argv[2:])
     else:
