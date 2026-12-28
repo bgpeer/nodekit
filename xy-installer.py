@@ -139,6 +139,7 @@ PEERS_FILE   = BGP_DIR + "/peers.json"       # 聚合的成员机 .links 地址�
 CUSTPL_FILE  = BGP_DIR + "/custom_tpl.json"  # 每格式自定义模板链接（gist/GitHub）
 TPLSRC_FILE  = BGP_DIR + "/tpl_source.json"  # 每格式当前用的是哪套模板："author" / "custom"
 BT_STATE     = BGP_DIR + "/bt.json"          # BT/PT 下载屏蔽开关状态
+HOME_STATE   = BGP_DIR + "/home-egress.json" # 家宽落地机（SOCKS5 出口）：凭据/开关/规则/入站参数，0600
 SUBPORT_FILE = BGP_DIR + "/sub.port"         # 订阅托管端口（首装随机挑一次永久沿用，每台机器不同）
 _RAW         = "https://raw.githubusercontent.com/bgpeer/nodekit/main/"
 TEMPLATE_URL = _RAW + "sub-template.yaml"           # mihomo 模板
@@ -4323,7 +4324,7 @@ _PRIV_DIRS  = lambda: (BGP_DIR, SUB_DIR, "/etc/ssl/sb")
 _PRIV_FILES = lambda: (TOKENS_FILE, GHRELAY_TOKEN_FILE, STATE_FILE, PEERS_FILE,
                        GHDL_RELAYS, CUSTPL_FILE, TPLSRC_FILE, SUBPORT_FILE,
                        HOST_FILE, NODE_FILE, CFG_FILE, SBOX_FILE, SR_FILE, SR_NODES_FILE, SR_MODE_FILE,
-                       NETPROFILE, PRIVDNS_FILE, PRIVDNS_MAP_FILE, ACME_KEY, KEY)
+                       NETPROFILE, PRIVDNS_FILE, PRIVDNS_MAP_FILE, ACME_KEY, KEY, HOME_STATE)
 
 def harden_perms():
     """把只该 root 看的目录/文件收成 root-only。幂等、极快，每次入口都过一遍。
@@ -4959,6 +4960,8 @@ def proto_key(d):
         return "naive-quic" if d.get("protocol") == "quic" else "naive-tcp"
     if t in ("hysteria2", "tuic", "anytls", "trojan"):
         return t if t != "hysteria2" else "hy2"
+    if t == "ss":
+        return "ss"                              # 家宽落地机入站就是 ss（见 home_egress 一节）
     if t == "vmess":
         return "vmess-httpupgrade" if d.get("ws-opts", {}).get("v2ray-http-upgrade") else "vmess-ws"
     if t == "vless":
@@ -4980,7 +4983,7 @@ PROTO_TO_SBTAG = {
     "reality-vision": "🇺🇲 VLESS_Reality_Vision", "reality-grpc": "🇺🇲 VLESS_Reality_gPRC",
     "tuic": "🇺🇲 singbox_tuic", "anytls": "🇺🇲 AnyTLS", "vmess-httpupgrade": "🇺🇲 VMess_HTTPUpgrade_TLS",
     "naive-tcp": "🇺🇲 NaiveProxy_TCP", "naive-quic": "🇺🇲 NaiveProxy_QUIC",
-    "vless-grpc": "🇺🇲 VLESS_gRPC_TLS",
+    "vless-grpc": "🇺🇲 VLESS_gRPC_TLS", "ss": "🇺🇲 Shadowsocks",
 }
 
 def _sb_vmess_security(d):
@@ -5071,6 +5074,11 @@ def mihomo_to_sb_outbound(key, d):
                 "quic": d.get("protocol") == "quic",
                 "udp_over_tcp": {"enabled": True, "version": 2},
                 "tls": {"enabled": True, "server_name": sni}}
+    if t == "ss":
+        # 家宽落地机入站（菜单 22）：经典 ss，方法/密码照链接；udp 关时入站只收 TCP，
+        # 客户端这边照样标 udp，UDP 包到服务端被丢、不直出（防泄漏，见 home 一节）。
+        return {"tag": tag, "type": "shadowsocks", "server": srv, "server_port": int(d["port"]),
+                "method": d.get("cipher", "aes-256-gcm"), "password": d.get("password", "")}
     return None
 
 def _sb_has_container(d):
@@ -5467,6 +5475,12 @@ def shadowrocket_line(name, d):
                          *tls, "alpn=h3", "udp=1"])
     if t == "anytls":
         return ",".join([f"{name} = anytls", srv, str(port), f"password={d['password']}", "tls=true", *tls, "udp=1"])
+    if t == "ss":
+        # 家宽落地机入站（菜单 22）。小火箭 ss 配置行（encrypt-method/password/udp）；
+        # 未经 iPhone 真机核实——写错也只影响这一行，其余节点照常。
+        return ",".join([f"{name} = ss", srv, str(port),
+                         f"encrypt-method={d.get('cipher', 'aes-256-gcm')}",
+                         f"password={d.get('password', '')}", "udp=1"])
     return None
 
 def _sr_section_keys(tpl, section):
@@ -7995,6 +8009,9 @@ def _fw_wanted():
             add(ib.get("port"), "tcp")
             if (ib.get("streamSettings") or {}).get("network") == "xhttp":
                 add(ib.get("port"), "udp")             # xhttp 能走 h3（mack-a 也开 udp）
+            if ib.get("protocol") == "shadowsocks" and \
+                    "udp" in str((ib.get("settings") or {}).get("network", "")):
+                add(ib.get("port"), "udp")             # 家宽入站（菜单 22）开了 UDP 才放行 UDP
     except Exception:
         pass
     try:
@@ -8369,6 +8386,14 @@ def _run_install(sb_names, xr_names):
         bt_reapply()
     except Exception as e:
         print("BT 屏蔽重注入跳过（不影响节点）:", e)
+    # 家宽落地机（菜单 22）同理：入站/出站/规则重注入，家宽链接并进本次链接清单
+    # （排在 BT/cn-block 之后，规则优先级见 home 一节；没装落地机什么都不动）
+    try:
+        _home_l = home_reapply()
+        if _home_l and _home_l not in all_links:
+            all_links.append(_home_l)
+    except Exception as e:
+        print("家宽落地机恢复跳过（不影响节点）:", e)
 
     # 落盘保存，避免终端刷屏后找不到；同时打印到屏幕
     out_file = NODE_FILE
@@ -9612,7 +9637,7 @@ _NODE_OWNED = lambda: [CFG_FILE, SBOX_FILE, SR_FILE, SR_NODES_FILE, SR_MODE_FILE
                        HOST_FILE, STATE_FILE, TOKENS_FILE, LINKS_FILE, PEERS_FILE, CUSTPL_FILE, TPLSRC_FILE, BT_STATE,
                        SUBPORT_FILE, CNBLOCK_FILE, CN_BLOCK_LOCAL, SELFDNS_FLAG, PRIVDNS_FILE, GHRELAY_OFF,
                        GHRELAY_TOKEN_FILE, GHDL_RELAYS, NETPROFILE, CDN_DIR, CDN_STATE, CDN_PREF_FILE, CFG_AUTO_FILE,
-                       NODE_OP_PLAN, CERT_META, CADDY_CONF, CADDY_MARK]
+                       NODE_OP_PLAN, CERT_META, CADDY_CONF, CADDY_MARK, HOME_STATE]
 
 
 def _core_installed():
@@ -11649,6 +11674,8 @@ def _bt_apply_singbox(on):
     rules = [r for r in route.get("rules", []) if not _is_bt_sb_rule(r)]   # 先剥旧 BT 规则，保留 cn-block 等
     if on:
         rules = [{"action": "sniff"}, {"protocol": ["bittorrent"], "action": "reject"}] + rules
+    elif _home_split_on():
+        rules = [{"action": "sniff"}] + rules   # 家宽分流（菜单 22）的域名规则还要靠嗅探，sniff 留着
     if rules: route["rules"] = rules
     else:     route.pop("rules", None)
     if route: conf["route"] = route
@@ -11668,7 +11695,8 @@ def _bt_apply_xray(on):
     except Exception: return False
     for ib in conf.get("inbounds", []):
         # vision 流上开 sniffing 会干扰它，跳过；其余用 routeOnly 安全嗅探（只影响路由、不改目的地）
-        if on and not _xr_inbound_is_vision(ib):
+        # 家宽分流（菜单 22）开着时域名规则同样要嗅探，BT 关了也留着
+        if (on or _home_split_on()) and not _xr_inbound_is_vision(ib):
             ib["sniffing"] = {"enabled": True, "destOverride": ["http", "tls", "quic"], "routeOnly": True}
         else:
             ib.pop("sniffing", None)
@@ -11737,6 +11765,760 @@ def bt_menu():
                 else:
                     print(f"  ✓ 已{'关闭' if on else '开启'} BT 屏蔽（状态已保存，{('、'.join(did)) or '无核心'} 正在后台重启）。")
                     print("  若你挂着本机代理来管理，重启会让 SSH 瞬断，属正常——设置已生效。")
+        elif c in ("0", ""):
+            return
+
+# ---------------------------------------------------------------------------- 家宽落地机（菜单 22，SOCKS5 出口）
+# 2026-12-28 仓库主人批准先把架构做出来（他还没有家宽 IP、没法真机实验，本地模拟验证）。
+# 形态：VPS 上多开一个 shadowsocks 入站当「家宽入口」，订阅里多一个自定义名节点（默认「家宽」）；
+#       出口是买来的家宽 SOCKS5（sing-box socks 出站 / xray socks 出站，凭据只进核心配置与
+#       HOME_STATE 0600 文件，绝不进订阅/链接/日志；聚合机只拿到 ss 节点链接，拿不到落地机凭据）。
+# 为什么入站选 ss：不需要域名/证书/SNI（无域名、三种 443 布局、私有 DNS 隐藏域名全兼容，
+#       隐藏域名只是换链接里的 server 名、ss 没有 SNI 要对齐），双核都支持，ss:// 链接走现有
+#       link_to_proxy/parse_nodes 管线渲染三份订阅，不另起炉灶。经典 aes-256-gcm 兼容面最广。
+# 两种模式（分流开关，默认关）：
+#   关 = 按入站：家宽入站进来的流量全部走 SOCKS5，其他入站直出（从哪进从哪出）。
+#   开 = 按目标：所有入站命中规则（域名后缀/IP 段）走 SOCKS5、未命中直出，家宽入站也按规则。
+# 落地机挂了不回退直出（防出口 IP 悄悄变回 VPS 被误判）：连接直接失败。
+# UDP 默认关：家宽 SOCKS5 多为 TCP only，默认家宽入站只收 TCP、分流命中的 UDP 直接拒绝，
+#       绝不直出泄漏；确认商家支持 UDP 后可在菜单打开。DNS：目标域名原样交给 SOCKS5
+#       服务端解析（socks 协议带域名），不在 VPS 本地解析、不泄漏到 VPS 出口。
+# 规则优先级：BT 屏蔽（菜单 11）> 屏蔽中国域名/IP（菜单 10，cn-block 注入在前）> 家宽规则 >
+#       直出。BT 永远不走家宽 IP（防投诉封家宽），CN 目标被屏蔽时家宽节点同样打不开，属预期。
+HOME_IN_TAG  = "home-egress-in"     # 家宽入站 tag（增删协议按 tag 保留、不进删除列表）
+HOME_OUT_TAG = "home-egress"        # SOCKS5 出站 tag
+HOME_METHOD  = "aes-256-gcm"
+# 分流规则预设：一键启用的常用域名组（后缀匹配，含子域名）。只是省得手敲，可随时关。
+HOME_PRESETS = {
+    "ai":     ("AI 服务", ["openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com",
+                           "anthropic.com", "claude.ai", "gemini.google.com",
+                           "generativelanguage.googleapis.com", "aistudio.google.com",
+                           "perplexity.ai", "x.ai", "grok.com"]),
+    "stream": ("流媒体", ["netflix.com", "nflxvideo.net", "nflximg.net", "disneyplus.com",
+                          "dssott.com", "hulu.com", "max.com", "hbomax.com",
+                          "primevideo.com", "spotify.com", "scdn.co", "twitch.tv", "ttvnw.net"]),
+}
+
+def _home_load():
+    try:
+        d = json.load(open(HOME_STATE, encoding="utf-8"))
+        return d if isinstance(d, dict) and d.get("server") else None
+    except Exception:
+        return None
+
+def _home_save(st):
+    os.makedirs(BGP_DIR, exist_ok=True)
+    tmp = HOME_STATE + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(st, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, HOME_STATE)
+    try: os.chmod(HOME_STATE, 0o600)
+    except OSError: pass
+
+def _home_split_on():
+    st = _home_load()
+    return bool(st and st.get("split"))
+
+def _home_rules(st):
+    """生效规则 = 手加的 + 已启用预设的域名，去重保序。"""
+    out = []
+    for r in (st.get("rules") or []):
+        if r not in out: out.append(r)
+    for key in (st.get("presets") or []):
+        for r in HOME_PRESETS.get(key, ("", []))[1]:
+            if r not in out: out.append(r)
+    return out
+
+def _home_rule_split(rules):
+    """规则分域名后缀 / IP 段两组（两核写法不同）。"""
+    doms, ips = [], []
+    for r in rules:
+        (ips if _home_is_ip_rule(r) else doms).append(r)
+    return doms, ips
+
+def _home_is_ip_rule(r):
+    try:
+        ipaddress.ip_network(r, strict=False)
+        return True
+    except ValueError:
+        return False
+
+def _home_norm_rule(s):
+    """一条规则输入 → 规范化（小写、去 *. 与尾点）或 None（不合法）。"""
+    s = (s or "").strip().lower()
+    if s.startswith("*."): s = s[2:]
+    s = s.rstrip(".")
+    if not s or " " in s or "/" in s and not _home_is_ip_rule(s):
+        return None
+    if _home_is_ip_rule(s):
+        return str(ipaddress.ip_network(s, strict=False))
+    if not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", s):
+        return None
+    return s
+
+def _home_parse_link(s):
+    """粘贴的 socks5://user:pass@host:port（或 socks://、user:pass@host:port）→ dict 或 None。"""
+    s = (s or "").strip()
+    if not s:
+        return None
+    if "://" not in s:
+        s = "socks5://" + s
+    try:
+        u = urllib.parse.urlparse(s)
+        if u.scheme not in ("socks5", "socks", "socks5h"):
+            return None
+        host, port = u.hostname or "", u.port
+        if not host or not port:
+            return None
+        return {"server": host, "port": int(port),
+                "username": urllib.parse.unquote(u.username or ""),
+                "password": urllib.parse.unquote(u.password or "")}
+    except Exception:
+        return None
+
+def _home_valid_server(s):
+    s = (s or "").strip()
+    if not s or " " in s or "/" in s:
+        return ""
+    try:
+        ipaddress.ip_address(s.strip("[]"))
+        return s.strip("[]")
+    except ValueError:
+        pass
+    return s if re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*", s) else ""
+
+def _home_clean_name(s):
+    """节点名：去掉会把链接/分组弄坏的字符（· 是前缀分隔点、# 是链接锚点），限长。"""
+    s = re.sub(r"[·#\s]+", " ", (s or "").strip()).strip()
+    return s[:24] or "家宽"
+
+def _home_link(st, host=None, prefix=None):
+    """家宽节点 ss:// 链接（只含入站参数，落地机凭据不在里面）。"""
+    if host is None:
+        host = G.get("host") or _installed_state()[0].get("host") or public_ip()
+    if prefix is None:
+        prefix = G.get("prefix") or _installed_state()[0].get("prefix", "")
+    name = _tag(prefix, st.get("name") or "家宽")
+    h = f"[{host}]" if ":" in str(host) and not str(host).startswith("[") else host
+    return (f"ss://{ss_userinfo(st.get('method', HOME_METHOD), st['in_password'])}"
+            f"@{h}:{st['in_port']}#{urllib.parse.quote(name)}")
+
+def _home_decide(st, inbound_tag, domain="", ip="", network="tcp"):
+    """路由判定（与下面注入两核的规则一一对应，本地模拟/测试用它对账）：
+       返回 home / direct / reject。"""
+    if not st:
+        return "direct"
+    udp = bool(st.get("udp"))
+    if not st.get("split"):
+        if inbound_tag != HOME_IN_TAG:
+            return "direct"
+        return "home" if (network == "tcp" or udp) else "reject"
+    doms, ips = _home_rule_split(_home_rules(st))
+    hit = False
+    d = (domain or "").lower().rstrip(".")
+    if d and any(d == s or d.endswith("." + s) for s in doms):
+        hit = True
+    if ip and not hit:
+        try:
+            addr = ipaddress.ip_address(ip)
+            hit = any(addr in ipaddress.ip_network(c) for c in ips)
+        except ValueError:
+            pass
+    if not hit:
+        return "direct"
+    return "home" if (network == "tcp" or udp) else "reject"
+
+def _home_sb_outbound(st):
+    ob = {"type": "socks", "tag": HOME_OUT_TAG, "server": st["server"],
+          "server_port": int(st["port"]), "version": "5"}
+    if st.get("username"):
+        ob["username"] = st["username"]
+        ob["password"] = st.get("password", "")
+    if not st.get("udp"):
+        ob["network"] = "tcp"          # UDP 关：出站只走 TCP，UDP 包到不了落地机、更不会直出
+    return ob
+
+def _home_xr_outbound(st):
+    srv = {"address": st["server"], "port": int(st["port"])}
+    if st.get("username"):
+        srv["users"] = [{"user": st["username"], "pass": st.get("password", "")}]
+    return {"protocol": "socks", "tag": HOME_OUT_TAG, "settings": {"servers": [srv]}}
+
+def _home_sb_inbound(st):
+    return {"type": "shadowsocks", "tag": HOME_IN_TAG, "listen": "::",
+            "listen_port": int(st["in_port"]), "method": st.get("method", HOME_METHOD),
+            "password": st["in_password"],
+            "network": "tcp,udp" if st.get("udp") else "tcp"}
+
+def _home_xr_inbound(st):
+    return {"tag": HOME_IN_TAG, "listen": "::", "port": int(st["in_port"]),
+            "protocol": "shadowsocks",
+            "settings": {"method": st.get("method", HOME_METHOD), "password": st["in_password"],
+                         "network": "tcp,udp" if st.get("udp") else "tcp"}}
+
+def _home_sb_rules(st):
+    """sing-box 家宽规则（不含 sniff；顺序：UDP 拒绝在前、TCP 命中在后）。"""
+    if not st.get("split"):
+        return [{"inbound": [HOME_IN_TAG], "outbound": HOME_OUT_TAG}]
+    doms, ips = _home_rule_split(_home_rules(st))
+    rules = []
+    if not st.get("udp"):
+        if doms: rules.append({"domain_suffix": doms, "network": "udp", "action": "reject"})
+        if ips:  rules.append({"ip_cidr": ips, "network": "udp", "action": "reject"})
+    if doms: rules.append({"domain_suffix": doms, "outbound": HOME_OUT_TAG})
+    if ips:  rules.append({"ip_cidr": ips, "outbound": HOME_OUT_TAG})
+    return rules
+
+def _home_xr_rules(st):
+    if not st.get("split"):
+        return [{"type": "field", "inboundTag": [HOME_IN_TAG], "outboundTag": HOME_OUT_TAG}]
+    doms, ips = _home_rule_split(_home_rules(st))
+    rules = []
+    if not st.get("udp"):
+        if doms: rules.append({"type": "field", "network": "udp",
+                               "domain": [f"domain:{d}" for d in doms], "outboundTag": "block"})
+        if ips:  rules.append({"type": "field", "network": "udp", "ip": ips, "outboundTag": "block"})
+    if doms: rules.append({"type": "field", "domain": [f"domain:{d}" for d in doms],
+                           "outboundTag": HOME_OUT_TAG})
+    if ips:  rules.append({"type": "field", "ip": ips, "outboundTag": HOME_OUT_TAG})
+    return rules
+
+def _home_sb_is_own_rule(r):
+    if not isinstance(r, dict):
+        return False
+    if r.get("outbound") == HOME_OUT_TAG:
+        return True
+    # UDP 拒绝规则没有 outbound 标记，靠形状认（cn-block 的拒绝带 rule_set、BT 带 protocol，不会误伤）
+    return (r.get("action") == "reject" and r.get("network") == "udp"
+            and ("domain_suffix" in r or "ip_cidr" in r) and "rule_set" not in r)
+
+def _home_xr_is_own_rule(r):
+    if not isinstance(r, dict):
+        return False
+    if r.get("outboundTag") == HOME_OUT_TAG:
+        return True
+    return (r.get("outboundTag") == "block" and r.get("network") == "udp"
+            and ("domain" in r or "ip" in r))
+
+def _home_sb_cfg(conf, st, is_home_core):
+    """把 sing-box 配置变换成目标态（st=None 表示删除落地机）。返回新 dict；没变化返回 None。
+       纯函数：不读文件、不重启，测试直接喂 dict。"""
+    import copy
+    new = copy.deepcopy(conf)
+    had = any(ib.get("tag") == HOME_IN_TAG for ib in new.get("inbounds") or []) or \
+          any(ob.get("tag") == HOME_OUT_TAG for ob in new.get("outbounds") or [])
+    new["inbounds"] = [ib for ib in new.get("inbounds") or [] if ib.get("tag") != HOME_IN_TAG]
+    new["outbounds"] = [ob for ob in new.get("outbounds") or [] if ob.get("tag") != HOME_OUT_TAG]
+    route = new.get("route") if isinstance(new.get("route"), dict) else {}
+    rules = [r for r in route.get("rules") or [] if not _home_sb_is_own_rule(r)]
+    if st:
+        if is_home_core:
+            new["inbounds"].append(_home_sb_inbound(st))
+        if is_home_core or st.get("split"):
+            new["outbounds"].append(_home_sb_outbound(st))
+            # 插在 BT 规则（sniff / protocol 拒绝）之后、其余规则之前：
+            # BT 先拒、家宽其次、cn-block 的拒绝在 cn-block 重注入时会排到家宽前面（见节首优先级）
+            at = 0
+            while at < len(rules) and (rules[at] == {"action": "sniff"}
+                                       or "bittorrent" in (rules[at].get("protocol") or [])):
+                at += 1
+            rules[at:at] = _home_sb_rules(st)
+            if st.get("split") and {"action": "sniff"} not in rules:
+                rules.insert(0, {"action": "sniff"})   # 域名规则要靠嗅探拿目标域名（IP 目标时）
+    elif had and not bt_enabled():
+        rules = [r for r in rules if r != {"action": "sniff"}]   # 自己加的 sniff 随删除清掉
+    if rules:
+        route["rules"] = rules
+        new["route"] = route
+    elif route:
+        route.pop("rules", None)
+        if route:
+            new["route"] = route
+        else:
+            new.pop("route", None)
+    return None if json.dumps(new, sort_keys=True) == json.dumps(conf, sort_keys=True) else new
+
+def _home_xr_cfg(conf, st, is_home_core):
+    """xray 版 _home_sb_cfg。分流开时给非 vision 入站开 sniffing（域名规则要目标域名），
+       关/删时若 BT 也关就撤掉 sniffing，回到原样。"""
+    import copy
+    new = copy.deepcopy(conf)
+    had = any(ib.get("tag") == HOME_IN_TAG for ib in new.get("inbounds") or []) or \
+          any(ob.get("tag") == HOME_OUT_TAG for ob in new.get("outbounds") or [])
+    new["inbounds"] = [ib for ib in new.get("inbounds") or [] if ib.get("tag") != HOME_IN_TAG]
+    new["outbounds"] = [ob for ob in new.get("outbounds") or [] if ob.get("tag") != HOME_OUT_TAG]
+    routing = new.get("routing") if isinstance(new.get("routing"), dict) else {}
+    rules = [r for r in routing.get("rules") or [] if not _home_xr_is_own_rule(r)]
+    if st:
+        if is_home_core:
+            new["inbounds"].append(_home_xr_inbound(st))
+        if is_home_core or st.get("split"):
+            new["outbounds"].append(_home_xr_outbound(st))
+            at = 0
+            while at < len(rules) and rules[at].get("protocol") == ["bittorrent"]:
+                at += 1
+            rules[at:at] = _home_xr_rules(st)
+    sniff = bool(st and st.get("split")) or bt_enabled()
+    for ib in new["inbounds"]:
+        if (ib.get("settings") or {}).get("flow") == "xtls-rprx-vision":
+            continue                                     # vision 嗅探会断流，同 BT 的处理
+        if sniff:
+            ib["sniffing"] = {"enabled": True, "destOverride": ["http", "tls", "quic"],
+                              "routeOnly": True}
+        elif had:
+            ib.pop("sniffing", None)
+    if rules:
+        routing["rules"] = rules
+        new["routing"] = routing
+    elif routing:
+        routing.pop("rules", None)
+        if routing:
+            new["routing"] = routing
+        else:
+            new.pop("routing", None)
+    return None if json.dumps(new, sort_keys=True) == json.dumps(conf, sort_keys=True) else new
+
+def _home_sync_link(st, refresh_sub=True, old_st=None):
+    """家宽链接进/出 NODE_FILE 并刷新订阅（同 CDN 节点的路子）。返回当前链接或 ''。
+       识别旧链接：状态里记的上一条 + 同入站端口的 ss 链接；落地机凭据从不进链接。"""
+    if not os.path.exists(NODE_FILE):
+        return _home_link(st) if st else ""
+    lines = [l.strip() for l in open(NODE_FILE, encoding="utf-8") if l.strip()]
+    src = st or old_st or {}
+    old = src.get("link", "")
+    in_port = str(src.get("in_port", ""))
+    def is_home(l):
+        if old and l == old:
+            return True
+        if not l.startswith("ss://"):
+            return False
+        try:
+            return str(urllib.parse.urlparse(l).port) == in_port and bool(in_port)
+        except Exception:
+            return False
+    kept = [l for l in lines if not is_home(l)]
+    link = _home_link(st) if st else ""
+    if link:
+        kept.append(link)
+    if kept != lines:
+        with open(NODE_FILE, "w", encoding="utf-8") as f:
+            f.write("\n".join(kept) + "\n")
+        try: os.chmod(NODE_FILE, 0o600)
+        except OSError: pass
+        if refresh_sub:
+            build_subscription(read_saved_links(), new_token=False)
+    return link
+
+def _home_apply(st, refresh_sub=True, restart=True, old_st=None):
+    """把落地机状态落到两核配置（全有全无、校验不过回滚，同 bt_apply）。
+       st=None = 删除。返回 (ok, errors, link)。没变化的核不写文件、不重启——
+       没装落地机的机器调它（删除/重装钩子）生成结果与现在逐字节一致。"""
+    cores = [("sb", f"{SB_DIR}/config.json", "sing-box", SB_BIN, _home_sb_cfg),
+             ("xray", f"{XRAY_DIR}/config.json", "xray", XRAY_BIN, _home_xr_cfg)]
+    present = [(k, p, s, b, f) for k, p, s, b, f in cores if os.path.exists(p)]
+    if st and not present:
+        return False, [("家宽落地机", "还没有节点，请先『1.安装』再加落地机")], ""
+    if st:
+        have = [k for k, *_ in present]
+        if st.get("core") not in have:
+            st["core"] = "sb" if "sb" in have else "xray"   # 原核没了就搬到剩下的核，端口/密码不变
+    plan, errors = [], []
+    for key, path, svc, binp, fn in present:
+        try:
+            old_text = open(path, encoding="utf-8").read()
+            conf = json.loads(old_text)
+        except Exception as e:
+            errors.append((svc, f"配置读不出来：{e}"))
+            continue
+        new = fn(conf, st, bool(st) and st.get("core") == key)
+        if new is not None:
+            plan.append((path, svc, binp, old_text, new))
+    if errors:
+        return False, errors, ""
+    for path, svc, binp, old_text, new in plan:
+        tmp = path + ".home-new.json"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(new, f, ensure_ascii=False, indent=2)
+        ok, msg = core_check(binp, tmp)
+        try: os.remove(tmp)
+        except OSError: pass
+        if not ok:
+            return False, [(svc, msg)], ""               # 还没写任何一份配置，无需回滚
+    for path, svc, binp, old_text, new in plan:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(new, f, ensure_ascii=False, indent=2)
+    if plan and restart:
+        if st:
+            _release_port(int(st["in_port"]))   # next_port 占住的端口松开，核心才能绑上
+        for path, svc, binp, old_text, new in plan:
+            subprocess.Popen(f"systemctl restart {svc}", shell=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try: fw_sync()
+        except Exception: pass
+        try: netprofile_sync()
+        except Exception: pass
+    link = _home_sync_link(st, refresh_sub=refresh_sub, old_st=old_st)
+    if st:
+        st["link"] = link
+        _home_save(st)
+    return True, [], link
+
+def home_reapply():
+    """重装/443 布局变化后调用（同 bt_reapply）：核心配置是新生成的，家宽入站/出站/规则
+       重新注入，链接交回安装流程并进订阅。没装落地机直接返回 ''、什么都不动。"""
+    st = _home_load()
+    if not st:
+        return ""
+    ok, errors, link = _home_apply(st, refresh_sub=False)
+    if not ok:
+        print("  ⚠ 家宽落地机恢复失败（节点照常装好，菜单 22 里可重试）：",
+              errors[0][1].splitlines()[-1] if errors and errors[0][1] else "校验失败")
+        return ""
+    return link
+
+# ── 连通性测试：本机直连落地机 SOCKS5，测出口 IP / 地区 / UDP ──────────────────
+def _socks5_handshake(sock, username, password):
+    """SOCKS5 握手（无认证或账号密码）。失败抛 ValueError(人话原因)。"""
+    methods = b"\x00\x02" if username else b"\x00"
+    sock.sendall(b"\x05" + bytes([len(methods)]) + methods)
+    r = sock.recv(2)
+    if len(r) < 2 or r[0] != 5:
+        raise ValueError("对方不是 SOCKS5 服务（握手无响应或协议不对）")
+    if r[1] == 0xFF:
+        raise ValueError("落地机拒绝了认证方式（检查账号密码是否必填）")
+    if r[1] == 2:
+        u, p = username.encode(), password.encode()
+        sock.sendall(b"\x01" + bytes([len(u)]) + u + bytes([len(p)]) + p)
+        r = sock.recv(2)
+        if len(r) < 2 or r[1] != 0:
+            raise ValueError("账号或密码不对（落地机拒绝认证）")
+    elif r[1] != 0:
+        raise ValueError(f"落地机要求不支持的认证方式 {r[1]}")
+
+def _socks5_addr(host):
+    try:
+        ip = ipaddress.ip_address(host)
+        return (b"\x01" + ip.packed) if ip.version == 4 else (b"\x04" + ip.packed)
+    except ValueError:
+        h = host.encode()
+        return b"\x03" + bytes([len(h)]) + h
+
+def _socks5_connect(server, port, username, password, dest_host, dest_port, timeout=10):
+    """经落地机 CONNECT 到目标，返回已连通的 socket。域名原样交给落地机解析。"""
+    sock = socket.create_connection((server, int(port)), timeout=timeout)
+    sock.settimeout(timeout)
+    try:
+        _socks5_handshake(sock, username, password)
+        sock.sendall(b"\x05\x01\x00" + _socks5_addr(dest_host) + int(dest_port).to_bytes(2, "big"))
+        head = sock.recv(4)
+        if len(head) < 4 or head[0] != 5:
+            raise ValueError("落地机 CONNECT 无响应")
+        if head[1] != 0:
+            why = {1: "落地机内部失败", 2: "落地机规则不允许", 3: "目标网络不可达",
+                   4: "目标主机不可达", 5: "目标拒绝连接", 6: "连接超时",
+                   7: "落地机不支持 CONNECT", 8: "地址类型不支持"}.get(head[1], f"错误码 {head[1]}")
+            raise ValueError(f"落地机连目标失败：{why}")
+        atyp = head[3]
+        rest = {1: 4, 4: 16}.get(atyp)
+        if rest is None:
+            rest = sock.recv(1)[0]
+        need = rest + 2
+        while need > 0:
+            chunk = sock.recv(need)
+            if not chunk:
+                raise ValueError("落地机响应不完整")
+            need -= len(chunk)
+        return sock
+    except Exception:
+        sock.close()
+        raise
+
+def _home_http_via(st, host, port, path, use_tls, timeout=12):
+    """经落地机发一个 HTTP GET，返回响应正文（连通测试查出口 IP/地区用）。"""
+    import ssl as _ssl
+    sock = _socks5_connect(st["server"], st["port"], st.get("username", ""),
+                           st.get("password", ""), host, port, timeout)
+    try:
+        if use_tls:
+            sock = _ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+        sock.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {HTTP_UA}\r\n"
+                     f"Connection: close\r\n\r\n".encode())
+        data = b""
+        while len(data) < 65536:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+        body = data.split(b"\r\n\r\n", 1)[-1]
+        return body.decode("utf-8", "replace").strip()
+    finally:
+        sock.close()
+
+def _home_udp_test(st, timeout=6):
+    """测落地机支不支持 UDP 转发：UDP ASSOCIATE 后发一个 DNS 查询。返回 True/False。
+       失败不抛——UDP 不通是常态（TCP only 的商家），只汇报。"""
+    try:
+        ctrl = socket.create_connection((st["server"], int(st["port"])), timeout=timeout)
+        ctrl.settimeout(timeout)
+        _socks5_handshake(ctrl, st.get("username", ""), st.get("password", ""))
+        ctrl.sendall(b"\x05\x03\x00\x01\x00\x00\x00\x00\x00\x00")   # UDP ASSOCIATE
+        head = ctrl.recv(4)
+        if len(head) < 4 or head[1] != 0:
+            ctrl.close(); return False
+        atyp = head[3]
+        if atyp == 1:
+            relay_ip = socket.inet_ntoa(ctrl.recv(4))
+        elif atyp == 4:
+            relay_ip = socket.inet_ntop(socket.AF_INET6, ctrl.recv(16))
+        else:
+            relay_ip = ctrl.recv(ctrl.recv(1)[0]).decode()
+        relay_port = int.from_bytes(ctrl.recv(2), "big")
+        if relay_ip in ("0.0.0.0", "::"):
+            relay_ip = st["server"]
+        # DNS 查询 A 记录（example.com）：事务 ID 0x1234，标准查询
+        q = (b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00"
+             b"\x07example\x03com\x00\x00\x01\x00\x01")
+        pkt = b"\x00\x00\x00" + _socks5_addr("1.1.1.1") + (53).to_bytes(2, "big") + q
+        udp = socket.socket(socket.AF_INET6 if ":" in relay_ip else socket.AF_INET,
+                            socket.SOCK_DGRAM)
+        udp.settimeout(timeout)
+        udp.sendto(pkt, (relay_ip, relay_port))
+        data, _ = udp.recvfrom(2048)
+        udp.close(); ctrl.close()
+        return len(data) > 10 and data[10:12] == b"\x12\x34"
+    except Exception:
+        return False
+
+def _home_test(st):
+    """连通测试 → (ok, 说明, 出口IP, 地区, udp通)。失败原因说人话，不带凭据。"""
+    try:
+        ip = _home_http_via(st, "api.ipify.org", 443, "/", True)
+        if not re.fullmatch(r"[0-9a-fA-F:.]+", ip or ""):
+            raise ValueError("出口 IP 查询返回异常")
+    except Exception as e:
+        if isinstance(e, (socket.timeout, TimeoutError)):
+            why = "连接落地机超时（地址/端口不对，或落地机已下线）"
+        elif isinstance(e, ConnectionRefusedError):
+            why = "落地机拒绝连接（端口不对，或服务没开）"
+        elif isinstance(e, socket.gaierror):
+            why = "落地机地址解析不了（域名写错，或本机 DNS 有问题）"
+        elif isinstance(e, ValueError):
+            why = str(e)
+        else:
+            why = f"连接失败：{e.__class__.__name__}"
+        return False, why, "", "", False
+    region = ""
+    try:
+        j = json.loads(_home_http_via(st, "ip-api.com", 80, f"/json/{ip}", False, timeout=8))
+        region = " ".join(x for x in (j.get("country"), j.get("regionName"), j.get("city")) if x)
+    except Exception:
+        pass
+    return True, "", ip, region, _home_udp_test(st)
+
+def _home_ask_password(prompt, keep=False):
+    """密码输入不回显（getpass）；非终端/管道时退回普通输入。keep=True 时回车=不改。"""
+    import getpass
+    try:
+        v = getpass.getpass(prompt + ("（回车不改）: " if keep else ": "))
+    except Exception:
+        v = _ask(prompt + ": ")
+    return v.strip()
+
+def _home_report(ok, errors, done):
+    if ok:
+        print(f"  ✓ {done}")
+    else:
+        print("  ✗ 配置校验未通过，未生效（核心仍按原配置运行）：")
+        for svc, msg in errors:
+            print(f"    {svc}: {msg.splitlines()[-1] if msg else '校验失败'}")
+    return ok
+
+def _home_add_or_edit(st):
+    """添加/修改落地机。st=None 是添加。返回新状态或 None（取消/失败）。"""
+    print()
+    print("  买来的家宽 SOCKS5 一般长这样：socks5://账号:密码@地址:端口")
+    pasted = _ask("  粘贴整条链接（没有就直接回车，逐项填）: ").strip()
+    got = _home_parse_link(pasted) if pasted else None
+    if pasted and not got:
+        print("  ✗ 这条链接解析不了，改逐项填。")
+    if not got:
+        server = _home_valid_server(_ask(
+            f"  落地机地址（域名或 IP{('，回车不改 ' + st['server']) if st else ''}）: "))
+        if not server and st:
+            server = st["server"]
+        if not server:
+            print("  ✗ 地址不合法，已取消。"); return None
+        port_s = _ask(f"  端口{('（回车不改 ' + str(st['port']) + '）') if st else ''}: ").strip()
+        try:
+            port = int(port_s) if port_s else (st["port"] if st else 0)
+        except ValueError:
+            port = 0
+        if not 1 <= port <= 65535:
+            print("  ✗ 端口不合法，已取消。"); return None
+        username = _ask(f"  账号{('（回车不改）') if st else '（没有就回车）'}: ").strip()
+        if not username and st:
+            username = st.get("username", "")
+        password = _home_ask_password("  密码（输入时不显示）", keep=bool(st))
+        if not password and st:
+            password = st.get("password", "")
+        got = {"server": server, "port": port, "username": username, "password": password}
+    if len(got["username"].encode()) > 255 or len(got["password"].encode()) > 255:
+        print("  ✗ 账号/密码太长（SOCKS5 上限 255 字节），已取消。"); return None
+    if st:
+        new = dict(st, **got)
+    else:
+        name = _home_clean_name(_ask("  节点名称（回车默认「家宽」）: "))
+        new = dict(got, name=name, split=False, udp=False, rules=[], presets=[],
+                   core="", in_port=next_port("tcp"), in_password=new_pw(18),
+                   method=HOME_METHOD, link="")
+    ok, errors, link = _home_apply(new)
+    if not _home_report(ok, errors, f"落地机已{'修改' if st else '添加'}，订阅里多了一个「{new['name']}」节点（刷新订阅生效）"):
+        return None
+    print("  正在测连通性……")
+    _home_show_test(new)
+    return new
+
+def _home_show_test(st):
+    ok, why, ip, region, udp = _home_test(st)
+    if not ok:
+        print(f"  ✗ 连通测试失败：{why}")
+        print("    节点先留着，改对地址/账号密码（菜单 22 → 1）后会自动生效，不用重加。")
+        return False
+    st["exit_ip"], st["exit_region"] = ip, region
+    st["tested_at"] = int(time.time())
+    _home_save(st)
+    print(f"  ✓ 出口 IP：{ip}" + (f"（{region}）" if region else ""))
+    print(f"  ✓ UDP 转发：{'支持（可在菜单打开 UDP）' if udp else '不支持（保持 UDP 关即可，UDP 流量会被拒绝、不会直出泄漏）'}")
+    return True
+
+def _home_rules_menu(st):
+    while True:
+        rules = st.get("rules") or []
+        ui_title(f"分流规则（共 {len(_home_rules(st))} 条，含预设）")
+        for i, r in enumerate(rules, 1):
+            print(f"  {i}. {r}")
+        if not rules:
+            print("  （还没手加规则）")
+        for key, (label, doms) in HOME_PRESETS.items():
+            on = key in (st.get("presets") or [])
+            print(f"  预设·{label}：{'开' if on else '关'}（{len(doms)} 个域名）")
+        ui_line()
+        ui_items([(1, "添加规则（域名后缀或 IP 段，如 netflix.com）", None),
+                  (2, "删除规则", None), (3, "预设开关", None), (0, "返回", None)])
+        c = _ask("选择: ").strip()
+        if c == "1":
+            r = _home_norm_rule(_ask("  规则: "))
+            if not r:
+                print("  ✗ 规则不合法（域名如 netflix.com，或 IP 段如 203.0.113.0/24）。")
+            elif r in rules:
+                print("  已有这条规则。")
+            else:
+                st["rules"] = rules + [r]
+                if _home_report(*_home_apply(st)[:2], f"已添加 {r}（分流开时生效）"):
+                    pass
+                else:
+                    st["rules"] = rules
+        elif c == "2":
+            n = _ask("  删第几条（编号）: ").strip()
+            if n.isdigit() and 1 <= int(n) <= len(rules):
+                gone = rules[int(n) - 1]
+                st["rules"] = [r for i, r in enumerate(rules) if i != int(n) - 1]
+                if not _home_report(*_home_apply(st)[:2], f"已删除 {gone}"):
+                    st["rules"] = rules
+            else:
+                print("  ✗ 编号不对。")
+        elif c == "3":
+            keys = list(HOME_PRESETS)
+            for i, key in enumerate(keys, 1):
+                print(f"  {i}. {HOME_PRESETS[key][0]}")
+            n = _ask("  开/关哪个预设（编号）: ").strip()
+            if n.isdigit() and 1 <= int(n) <= len(keys):
+                key = keys[int(n) - 1]
+                cur = list(st.get("presets") or [])
+                st["presets"] = [k for k in cur if k != key] if key in cur else cur + [key]
+                if not _home_report(*_home_apply(st)[:2],
+                                     f"预设「{HOME_PRESETS[key][0]}」已{'开' if key in st['presets'] else '关'}"):
+                    st["presets"] = cur
+        elif c in ("0", ""):
+            return
+
+def home_menu():
+    while True:
+        st = _home_load()
+        if not (os.path.exists(f"{SB_DIR}/config.json") or os.path.exists(f"{XRAY_DIR}/config.json")):
+            print("\n还没有节点，请先『1.安装』。"); return
+        ui_title("家宽落地机（SOCKS5 出口）")
+        if st:
+            ui_kv("落地机", f"{st['server']}:{st['port']}" + ("（有账号密码）" if st.get("username") else "（无账号）"))
+            ui_kv("家宽节点", f"「{st.get('name', '家宽')}」（入站端口 {st['in_port']}，{'sing-box' if st.get('core') == 'sb' else 'xray'} 内核）")
+            if st.get("exit_ip"):
+                ui_kv("上次出口", f"{st['exit_ip']}" + (f"（{st['exit_region']}）" if st.get("exit_region") else ""))
+            ui_kv("分流", "开：所有节点命中规则走家宽、其余直出" if st.get("split")
+                  else "关：只有家宽节点走家宽、其余节点直出")
+            ui_kv("UDP", "开（经落地机转发）" if st.get("udp") else "关（UDP 被拒绝，不直出泄漏）")
+        else:
+            print("  还没加落地机。买了家宽 SOCKS5 后选 1 添加，订阅里会多一个家宽节点。")
+        ui_line()
+        if st:
+            ui_items([(1, "修改落地机（地址/端口/账号/密码）", None),
+                      (2, "节点改名", st.get("name", "家宽")),
+                      (3, "分流开关（按目标域名分流）", "开" if st.get("split") else "关"),
+                      (4, "分流规则（增删/预设）", f"{len(_home_rules(st))} 条"),
+                      (5, "UDP 开关", "开" if st.get("udp") else "关"),
+                      (6, "连通测试（出口 IP/地区/UDP）", None),
+                      (7, "删除落地机", None), (0, "返回", None)])
+            ui_tip("落地机挂了家宽节点直接断开、不回退直出；VPS 到落地机这一段是明文 SOCKS5，商家看得到目标地址")
+        else:
+            ui_items([(1, "添加落地机", None), (0, "返回", None)])
+            ui_tip("添加后订阅多一个家宽节点；分流默认关，只有选这个节点才走家宽出口")
+        c = _ask("选择: ").strip()
+        if not st:
+            if c == "1":
+                _home_add_or_edit(None)
+            elif c in ("0", ""):
+                return
+            continue
+        if c == "1":
+            _home_add_or_edit(st)
+        elif c == "2":
+            name = _home_clean_name(_ask(f"  新名称（回车不改「{st.get('name', '家宽')}」）: ")
+                                    or st.get("name", "家宽"))
+            if name != st.get("name"):
+                old = st.get("name")
+                st["name"] = name
+                if not _home_report(*_home_apply(st)[:2], f"已改名为「{name}」（刷新订阅生效）"):
+                    st["name"] = old
+        elif c == "3":
+            st["split"] = not st.get("split")
+            if _home_report(*_home_apply(st)[:2],
+                            "分流已开：所有节点命中规则走家宽、其余直出（家宽节点也按规则）"
+                            if st["split"] else "分流已关：只有家宽节点走家宽、其余节点直出"):
+                if st["split"] and not _home_rules(st):
+                    print("  提示：规则还是空的，选 4 添加规则或开预设，不然没有流量会走家宽。")
+            else:
+                st["split"] = not st["split"]
+        elif c == "4":
+            _home_rules_menu(st)
+        elif c == "5":
+            if not st.get("udp") and not port_free(int(st["in_port"]), "udp"):
+                print(f"  ✗ 入站端口 {st['in_port']} 的 UDP 被别的进程占着，开了核心会起不来，已取消。")
+                continue
+            st["udp"] = not st.get("udp")
+            if not _home_report(*_home_apply(st)[:2],
+                                 "UDP 已开：UDP 经落地机转发（商家不支持 UDP 时 UDP 应用会连不上、不会直出）"
+                                 if st["udp"] else "UDP 已关：UDP 被拒绝，不直出泄漏"):
+                st["udp"] = not st["udp"]
+        elif c == "6":
+            print("  正在测连通性……")
+            _home_show_test(st)
+        elif c == "7":
+            ui_warn("删除后家宽节点从订阅消失、分流规则一并清掉，落地机凭据从本机删除")
+            if _ask("  确认删除? y 确认 / n 返回: ").strip().lower() in ("y", "yes"):
+                ok, errors, _ = _home_apply(None, old_st=st)
+                if _home_report(ok, errors, "落地机已删除（刷新订阅后家宽节点消失）"):
+                    try: os.remove(HOME_STATE)
+                    except OSError: pass
         elif c in ("0", ""):
             return
 
@@ -15345,6 +16127,7 @@ def main_menu():
         print("  19. 更新脚本（不影响节点）")
         print("  20. 更新核心（sing-box / xray）")
         print("  21. 卸载")
+        print("  22. 家宽落地机（SOCKS5 出口 / 分流）")
         print("  0. 退出")
         print("-" * 60)
         print("  ▸ 退出后输入 \033[1;32mbgpeer\033[0m 可再次唤醒面板管理")
@@ -15376,6 +16159,7 @@ def main_menu():
         elif c == "19":  script_update_menu()
         elif c == "20":  update_cores()
         elif c == "21":  uninstall_all()
+        elif c == "22":  home_menu()
         elif c in ("t", "T"): traffic_setup()   # 流量套餐设置（顶部流量行按机房周期显示）
         else:
             print("无效选择。"); continue
