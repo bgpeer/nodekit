@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""私有名普通流量（浏览器打开 naive 隐藏子域名看伪装站，真机 2026-12-27）：
-naive-tcp 通、伪装站 ERR_CONNECTION_RESET。本地 caddy 实测 GET h1/h2 都正常，
-断在客户端：proxy-server-nameserver-policy / domain_resolver 只管拨号到节点
-服务器，浏览器请求走 nameserver-policy + rules——私有名公网无记录，
-「+.根域名 → 国内 DoH」查无此名、gfw/geolocation 规则又排在直连后缀前面。
-修：mihomo nameserver-policy 精确条目 + rules 首条 DOMAIN,私有名,DIRECT；
-sing-box dns 规则插最前 + route 规则判直连（sniff/hijack-dns 之后）。"""
+"""私有名只许解析节点，不许普通流量解析（仓库主人 2026-12-28：「假域名本来就
+不允许被解析的，只允许他解析节点」）。
+
+#1258 曾给浏览器补过通路（mihomo nameserver-policy 精确条目 + rules 首条
+DOMAIN,私有名,DIRECT；sing-box dns 规则 + route 直连规则），让浏览器能打开
+naive 隐藏子域名的伪装站。已撤掉：拨号通路（proxy-server-nameserver-policy /
+domain_resolver）照旧，浏览器 / App 打开隐藏域名解析不到、打不开是设计如此。
+兜底路（没 proxy-server-nameserver 时写进 nameserver-policy）是拨号用的，保留。"""
 import os, importlib.util
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 bad = 0
@@ -38,26 +39,26 @@ r = x._mihomo_privdns(tpl, nodes)
 if yaml:
     d = yaml.safe_load(r)
     check("mihomo 节点拨号 policy 照旧", d["dns"]["proxy-server-nameserver-policy"] == {NAME: [DOH]})
-    check("mihomo nameserver-policy 精确条目指私有 DNS、+.根域名留着",
-          d["dns"]["nameserver-policy"].get(NAME) == [DOH]
+    check("mihomo nameserver-policy 没有私有名浏览器条目、+.根域名留着",
+          NAME not in d["dns"]["nameserver-policy"]
           and d["dns"]["nameserver-policy"].get("+.example") == ["https://cn.example/dns-query"])
-    check("mihomo rules 首条私有名直连、原规则顺序不变",
-          d["rules"][0] == f"DOMAIN,{NAME},DIRECT"
-          and d["rules"][1:] == ["RULE-SET,gfw,PROXY", "DOMAIN-SUFFIX,example,DIRECT", "MATCH,PROXY"])
+    check("mihomo rules 没有私有名直连、原规则原样",
+          d["rules"] == ["RULE-SET,gfw,PROXY", "DOMAIN-SUFFIX,example,DIRECT", "MATCH,PROXY"])
+check("mihomo 产物里没有 DOMAIN,私有名,DIRECT", f"DOMAIN,{NAME},DIRECT" not in r)
 r2 = x._mihomo_privdns(r, nodes)
-check("mihomo 重跑不重复加", r2.count(f"DOMAIN,{NAME},DIRECT") == 1
-      and (yaml is None or yaml.safe_load(r2)["dns"]["nameserver-policy"].get(NAME) == [DOH]))
+check("mihomo 重跑不加浏览器条目", f"DOMAIN,{NAME},DIRECT" not in r2
+      and (yaml is None or NAME not in yaml.safe_load(r2)["dns"]["nameserver-policy"]))
 
-# ── mihomo 兜底路（没 proxy-server-nameserver，写进 nameserver-policy）：不重复条目 ──
+# ── mihomo 兜底路（没 proxy-server-nameserver，拨号条目写进 nameserver-policy）：保留，只一份 ──
 t3 = "dns:\n  nameserver-policy:\n    \"+.cn\": [c]\nrules:\n  - MATCH,PROXY\n"
 r3 = x._mihomo_privdns(t3, nodes)
-check("mihomo 兜底路 nameserver-policy 只一份、rules 首条直连",
-      r3.count(f'"{NAME}":') == 1 and f"- DOMAIN,{NAME},DIRECT" in r3)
+check("mihomo 兜底路拨号条目只一份、无浏览器直连规则",
+      r3.count(f'"{NAME}":') == 1 and f"DOMAIN,{NAME},DIRECT" not in r3)
 
 # ── 没私有名：一个字不动 ──
 check("无私有名原样返回", x._mihomo_privdns(tpl, []) == tpl)
 
-# ── sing-box：dns 规则最前、route 规则在动作规则后判直连 ──
+# ── sing-box：拨号 domain_resolver 照旧，dns/route 规则一个字不动 ──
 cfg = {
     "dns": {"servers": [{"tag": "bootstrap", "type": "udp", "server": "1.2.3.4"},
                         {"tag": "local", "type": "https", "server": "dns.example"}],
@@ -72,19 +73,16 @@ cfg = {
                         {"rule_set": ["gfw"], "outbound": "PROXY"}],
               "default_domain_resolver": "bootstrap"},
 }
+dns_rules0 = [dict(r) for r in cfg["dns"]["rules"]]
+route_rules0 = [dict(r) for r in cfg["route"]["rules"]]
 x._sb_privdns(cfg, nodes)
 check("sing-box 出站 domain_resolver 照旧",
       cfg["outbounds"][2].get("domain_resolver") == {"server": "privdns"})
-check("sing-box dns 规则插最前指私有 DNS",
-      cfg["dns"]["rules"][0] == {"domain": [NAME], "server": "privdns"}
-      and cfg["dns"]["rules"][1] == {"rule_set": ["reject"], "action": "reject"})
-check("sing-box route 私有名直连在 sniff/hijack 后、分流前",
-      cfg["route"]["rules"][2] == {"domain": [NAME], "outbound": "🎯直连"}
-      and cfg["route"]["rules"][3] == {"rule_set": ["gfw"], "outbound": "PROXY"})
+check("sing-box dns 规则没有私有名浏览器条目", cfg["dns"]["rules"] == dns_rules0)
+check("sing-box route 规则没有私有名直连", cfg["route"]["rules"] == route_rules0)
 x._sb_privdns(cfg, nodes)
-check("sing-box 重跑不重复加规则",
-      sum(1 for r in cfg["dns"]["rules"] if r.get("domain") == [NAME]) == 1
-      and sum(1 for r in cfg["route"]["rules"] if r.get("domain") == [NAME]) == 1)
+check("sing-box 重跑仍不加浏览器规则",
+      cfg["dns"]["rules"] == dns_rules0 and cfg["route"]["rules"] == route_rules0)
 
 print("FAIL" if bad else "OK", bad)
 raise SystemExit(1 if bad else 0)
