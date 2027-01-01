@@ -46,7 +46,9 @@ rules = rs[0]["rules"] if rs else []
 check("域名进 domain_suffix：裸域名、不带点", rules == [{"domain_suffix": ["example.com", "sub.example.org"]}])
 check("不用 domain / domain_keyword / domain_regex（语义不一样）",
       not any(k in r for r in rules for k in ("domain", "domain_keyword", "domain_regex")))
-head = [r for r in conf["route"]["rules"] if r.get("rule_set") == "cnblk-wl-custom"]
+head = [r for r in conf["route"]["rules"]
+        if r.get("rule_set") == "cnblk-wl-custom"
+        or (isinstance(r.get("rule_set"), list) and "cnblk-wl-custom" in r["rule_set"])]
 check("放行规则在拦截规则前面、走 direct",
       len(head) == 1 and head[0]["outbound"] == "direct"
       and conf["route"]["rules"].index(head[0]) < conf["route"]["rules"].index(

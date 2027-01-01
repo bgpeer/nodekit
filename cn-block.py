@@ -362,6 +362,58 @@ def _wl_custom(cfg):
             ips.append(v)
     return list(dict.fromkeys(doms)), list(dict.fromkeys(ips))
 
+# ── 手动放行规则（菜单 4，2027-01-01 仓库主人规格，同家宽分流三类）────────────
+# 优先级最高、永远生效：「不放行」只关作者名单与自定义名单链接，管不到手动添加的
+# 域名/IP、geosite、geoip。类别来自 bgpeer/rules（geo/<kind>/<类别>.srs，sing-box
+# 远程 rule_set，24h 自动更新 + 每天 02:55 刷新/菜单 5 立即更新，同既有规则集）。
+# tag 用 cnblk-manual- 前缀：清理只认 cnblk-，家宽的 home-geo- 不会被误删，反之亦然。
+GEO_ALIAS = {"claude": "anthropic"}   # rules 仓库没有 claude 类别，claude.ai 在 anthropic 里（同家宽）
+
+def _norm_geo(kind, s):
+    """类别名输入 → 规范化类别（小写、去 geosite:/geoip: 前缀、别名映射）或 None。
+       返回 (类别, 别名说明)；只查写法，存在与否另行校验（同家宽 _home_norm_geo）。"""
+    s = (s or "").strip().lower()
+    for p in ("geosite:", "geoip:"):
+        if s.startswith(p):
+            s = s[len(p):]
+    if not re.fullmatch(r"[a-z0-9][a-z0-9!_-]*", s):
+        return None, ""
+    if s in GEO_ALIAS:
+        return GEO_ALIAS[s], f"{s} 对应 {GEO_ALIAS[s]} 类别"
+    return s, ""
+
+def _geo_check(kind, cat):
+    """校验类别在 bgpeer/rules 里存在：HEAD 探 srs（jsDelivr 优先、raw 回退）。
+       True=存在；False=两源都 404 确认不存在/写错；None=网络问题暂时校验不了。
+       只有确认存在才让添加——写错的类别注入远程 rule_set 会让 sing-box 起不来。"""
+    codes = []
+    for base in (RULES_CDN, RULES_RAW):
+        c = _http_code(f"{base}/{kind}/{cat}.srs")
+        codes.append(c)
+        if c == "200":
+            return True
+    return False if all(c == "404" for c in codes) else None
+
+def _manual_geo(cfg):
+    """手动添加的 geosite/geoip 类别（规范化去重）。不受 wl_mode 影响，永远放行。"""
+    out = []
+    for kind in ("geosite", "geoip"):
+        cats = []
+        for raw in (cfg.get(f"wl_{kind}") or []):
+            v, _ = _norm_geo(kind, raw)
+            if v and v not in cats:
+                cats.append(v)
+        out.append(cats)
+    return out[0], out[1]
+
+def _parse_batch(text):
+    """批量输入拆分：逗号/中文逗号/分号/空格分隔，去空保序（同家宽）。"""
+    out = []
+    for tok in re.split(r"[,，;；\s]+", (text or "").strip()):
+        if tok and tok not in out:
+            out.append(tok)
+    return out
+
 _LINK_CACHE = {}                                          # url -> (tags, domains, ips)，避免一次运行里重复拉
 
 def _parse_remote_list(txt):
@@ -504,6 +556,22 @@ def apply_cn_block(cfg=None):
     rsets = [r for r in route.get("rule_set", []) if not str(r.get("tag", "")).startswith("cnblk-")]
     keep_rules = [r for r in route.get("rules", []) if not _is_cnblk_rule(r)]
 
+    # 手动放行规则（菜单 4）：优先级最高、永远生效，不受「不放行」档位影响
+    # （不放行只关作者名单与自定义名单链接）。geosite/geoip 类别走远程 srs，
+    # tag cnblk-manual- 前缀，清理只认 cnblk-，家宽 home-geo- 不动。
+    manual_refs = []
+    m_geosite, m_geoip = _manual_geo(cfg)
+    for kind, cats in (("geosite", m_geosite), ("geoip", m_geoip)):
+        for cat in cats:
+            url = _rule_url(f"{kind}/{cat}.srs")
+            if url:
+                tag = f"cnblk-manual-{kind}-{cat}"
+                rsets.append({"type": "remote", "tag": tag, "format": "binary", "url": url,
+                              "download_detour": direct_tag, "update_interval": "24h"})
+                manual_refs.append(tag)
+            else:
+                print(f"    跳过手动放行 {kind}:{cat}（该规则集不存在）")
+
     wl_refs = []
     print("  预检白名单规则集…")
     for t in _whitelist_tags(cfg):
@@ -546,11 +614,12 @@ def apply_cn_block(cfg=None):
         custom_ref = "cnblk-wl-custom"
         rsets.append({"type": "inline", "tag": custom_ref, "rules": hr})
 
-    # 规则顺序：单条放行 → 规则集白名单放行（都在前，命中即直连不被拦）
-    #           → CN 域名拦 → CN IP 拦 → 原有其它规则
+    # 规则顺序：手动放行（域名/IP + geosite/geoip，最高、永远生效）
+    #           → 作者/自定义名单放行 → CN 域名拦 → CN IP 拦 → 原有其它规则
     inj = []
-    if custom_ref:
-        inj.append({"rule_set": custom_ref, "outbound": direct_tag})
+    if manual_refs or custom_ref:
+        inj.append({"rule_set": manual_refs + ([custom_ref] if custom_ref else []),
+                    "outbound": direct_tag})
     if wl_refs:
         inj.append({"rule_set": wl_refs, "outbound": direct_tag})
     inj.append({"rule_set": "cnblk-cn-site", "action": "reject"})
@@ -595,7 +664,10 @@ def apply_cn_block(cfg=None):
     cfg["enabled"] = True; cnblock_save(cfg)
     cfg["wl_sig"] = _wl_sig(cfg); cnblock_save(cfg)     # 记下这次注入的放行名单，凌晨比对用
     setup_cron()                                        # 每天北京 02:55 定点更新（开关在菜单 5）
-    extra = f"，单条放行 {len(wl_doms)} 域名 + {len(wl_ips)} IP" if (wl_doms or wl_ips) else ""
+    extra = ""
+    if wl_doms or wl_ips or manual_refs:
+        extra = (f"，手动放行 {len(wl_doms)} 域名 + {len(wl_ips)} IP"
+                 f" + {len(manual_refs)} 组 geosite/geoip")
     wl_txt = f"放行白名单 {len(wl_refs)} 组" if wl_refs else "不放行白名单"
     print(f"\n✓ 已开启屏蔽中国域名/IP：{wl_txt}{extra}，其余 CN 域名+IP 一律拦截。")
     return True
@@ -924,7 +996,8 @@ def _wl_sig(cfg):
         return None
     tags = _whitelist_tags(cfg)
     doms, ips = _wl_custom(cfg)
-    return hashlib.sha256(json.dumps([tags, doms, ips]).encode()).hexdigest()
+    geosite, geoip = _manual_geo(cfg)
+    return hashlib.sha256(json.dumps([tags, doms, ips, geosite, geoip]).encode()).hexdigest()
 
 def _vt(v):
     return tuple(int(x) for x in re.findall(r"\d+", v or ""))
@@ -1112,91 +1185,162 @@ def update_now():
         print("  更新未生效（多半规则集临时拉不到），已保持原状，稍后再试。")
     return ok
 
+def _manual_add_domains(cfg, s):
+    """添加域名/IP（逗号批量）：重复/不合法跳过并提示。返回新增条数。"""
+    R, G, N = "\033[1;31m", "\033[1;32m", "\033[0m"
+    sd, si = _script_custom()
+    added = 0
+    for raw in _parse_batch(s):
+        kind, val = parse_wl_entry(raw)
+        if not kind:
+            print(f"    {R}跳过 {raw!r}{N}：{val}"); continue
+        if val in (sd if kind == "domain" else si):
+            print(f"    脚本内置里已有，跳过：{val}"); continue
+        key = "wl_domains" if kind == "domain" else "wl_ips"
+        lst = list(cfg.get(key) or [])
+        if val in lst:
+            print(f"    已存在，跳过：{val}"); continue
+        lst.append(val); cfg[key] = lst; added += 1
+        print(f"    {G}已添加{N} [{'域名' if kind=='domain' else 'IP'}] {val}")
+    return added
+
+def _manual_add_geo(cfg, kind, s):
+    """添加 geosite/geoip 类别（逗号批量）：先校验类别在 bgpeer/rules 里存在，
+       写错/不存在/暂时校验不了都提示并忽略该条，不让配置挂。返回新增条数。"""
+    R, G, N = "\033[1;31m", "\033[1;32m", "\033[0m"
+    key = f"wl_{kind}"
+    lst = list(cfg.get(key) or [])
+    added = 0
+    for raw in _parse_batch(s):
+        cat, note = _norm_geo(kind, raw)
+        if not cat:
+            print(f"    {R}忽略 {raw!r}{N}：类别名不合法"); continue
+        if cat in lst:
+            print(f"    已存在，跳过：{kind}:{cat}"); continue
+        exists = _geo_check(kind, cat)
+        if exists is False:
+            print(f"    {R}忽略 {raw!r}{N}：{kind} 里没有 {cat} 类别（写错了？）"); continue
+        if exists is None:
+            print(f"    {R}忽略 {raw!r}{N}：暂时校验不了 {kind}:{cat}（网络问题），稍后再加"); continue
+        lst.append(cat); added += 1
+        print(f"    {G}已添加{N} {kind}:{cat}" + (f"（{note}）" if note else ""))
+    if added:
+        cfg[key] = lst
+    return added
+
+def _manual_delete_menu():
+    """删除已添加规则：按类列出、逐个删（逗号批量序号，a=该类全部）。"""
+    R, N = "\033[1;31m", "\033[0m"
+    while True:
+        cfg = cnblock_load()
+        geosite, geoip = _manual_geo(cfg)
+        doms = list(cfg.get("wl_domains") or [])
+        ips = list(cfg.get("wl_ips") or [])
+        ui_title("删除已添加规则")
+        ui_items([(1, "域名/IP", f"{len(doms)} 域名 + {len(ips)} IP"),
+                  (2, "geosite", f"{len(geosite)} 组"),
+                  (3, "geoip", f"{len(geoip)} 组"),
+                  (0, "返回", None)])
+        c = _ask("选择: ").strip()
+        if c in ("0", ""):
+            return
+        if c == "1":
+            items = [("域名", d) for d in doms] + [("IP", i) for i in ips]
+        elif c == "2":
+            items = [("geosite", g) for g in geosite]
+        elif c == "3":
+            items = [("geoip", g) for g in geoip]
+        else:
+            continue
+        if not items:
+            print("  （这一类还没添加）"); continue
+        for n, (kind, v) in enumerate(items, 1):
+            print(_hl("1;36", f"[{n}] ") + f"[{kind}] " + _hl("94", v))
+        s = _ask("  删除哪几条(逗号分隔如 1,3；a=全部；回车取消): ").strip().lower()
+        if not s:
+            continue
+        if s in ("a", "all"):
+            idxs = list(range(len(items)))
+        else:
+            idxs = []
+            for p in s.replace("，", ",").split(","):
+                p = p.strip()
+                if p.isdigit() and 1 <= int(p) <= len(items):
+                    idxs.append(int(p) - 1)
+                elif p:
+                    print(f"    {R}忽略无效序号 {p!r}{N}")
+            if not idxs:
+                continue
+        gone = [items[i] for i in sorted(set(idxs))]
+        if c == "1":
+            cfg["wl_domains"] = [d for d in doms if ("域名", d) not in gone]
+            cfg["wl_ips"] = [i for i in ips if ("IP", i) not in gone]
+        elif c == "2":
+            cfg["wl_geosite"] = [g for g in geosite if ("geosite", g) not in gone]
+        else:
+            cfg["wl_geoip"] = [g for g in geoip if ("geoip", g) not in gone]
+        cnblock_save(cfg)
+        for kind, v in gone:
+            print(f"    已删除 [{kind}] {v}")
+        if cfg.get("enabled"):
+            apply_cn_block(cfg)
+
 def custom_allow_menu():
-    """单条放行（域名/IP）的增删查。域名按后缀匹配，含子域；IP 支持单个或 CIDR、v4/v6。"""
-    R, G, Y, N = "\033[1;31m", "\033[1;32m", "\033[1;33m", "\033[0m"
+    """手动放行规则（菜单 4）：1 域名/IP｜2 geosite｜3 geoip｜4 删除已添加规则｜0 返回。
+       优先级最高、永远生效：「不放行」只关作者名单与自定义名单链接，管不到这里。"""
     while True:
         cfg = cnblock_load()
         sd, si = _script_custom()                        # 脚本写死的：菜单里删不掉
-        doms = list(cfg.get("wl_domains") or [])         # 本机加的：可增删
+        doms = list(cfg.get("wl_domains") or [])
         ips = list(cfg.get("wl_ips") or [])
-        items = [("域名", d) for d in doms] + [("IP", i) for i in ips]
-        # 命中即直连，不被 CN 屏蔽拦下。脚本内置的要改仓库里的 cn-block.py 才能动，这里删不掉。
-        ui_title("单条放行（域名 / IP）")
+        geosite, geoip = _manual_geo(cfg)
+        ui_title("放行规则（手动添加，优先于不放行）")
         if sd or si:
             print(_hl("1;33", "▸ 脚本内置（这里删不掉）"))
             for v in sd: print(f"  [域名] {v}")
             for v in si: print(f"  [IP]   {v}")
             print()
-        print(_hl("1;33", f"▸ 本机添加（{len(items)} 条）"))
-        for n, (kind, v) in enumerate(items, 1):
-            print(_hl("1;36", f"[{n}] ") + f"[{kind}] " + _hl("94", v))
-        if not items:
+        print(_hl("1;33", "▸ 本机添加"))
+        for v in doms: print(f"  [域名] {v}")
+        for v in ips: print(f"  [IP]   {v}")
+        for v in geosite: print(f"  [geosite] {v}")
+        for v in geoip: print(f"  [geoip] {v}")
+        if not (doms or ips or geosite or geoip):
             print(_hl("2", "（还没添加）"))
         ui_line()
-        ui_items([(1, "添加（可一次多个，逗号分隔）", None), (2, "删除", None), (0, "返回", None)])
-        ui_tip("域名按后缀匹配：填 example.com，它和所有子域都放行")
+        ui_items([(1, "域名/IP", f"{len(doms)} 域名 + {len(ips)} IP"),
+                  (2, "geosite", f"{len(geosite)} 组"),
+                  (3, "geoip", f"{len(geoip)} 组"),
+                  (4, "删除已添加规则", None),
+                  (0, "返回", None)])
+        ui_tip("手动规则永远放行，「不放行」只关作者名单和自定义链接；域名按后缀匹配含子域")
         c = _ask("选择: ").strip()
-        # 直接在这里贴域名/IP 也认。上面写着「1 添加（可一次多个，逗号分隔）」，
-        # 紧接着就是「选择」，很容易让人以为在这儿直接输 —— 实际使用中就是这么
-        # 填了一次、看到「还没添加」以为功能坏了。与其让他白填，不如认下来。
+        # 直接贴域名/IP 也认（同老菜单：容易以为在这儿直接输）
         pre = ""
-        if c not in ("", "0", "1", "2") and re.search(r"[.:]", c):
+        if c not in ("", "0", "1", "2", "3", "4") and re.search(r"[.:]", c):
             pre, c = c, "1"
+        added = 0
         if c == "1":
             s = pre or _ask("  输入域名或IP(可逗号分隔，如 baidu.com,1.2.3.4,10.0.0.0/8): ").strip()
-            if not s:
-                continue
-            added = 0
-            for raw in s.replace("，", ",").split(","):
-                raw = raw.strip()
-                if not raw:
-                    continue
-                kind, val = parse_wl_entry(raw)
-                if not kind:
-                    print(f"    {R}跳过 {raw!r}{N}：{val}"); continue
-                if val in (sd if kind == "domain" else si):
-                    print(f"    脚本内置里已有，跳过：{val}"); continue
-                key = "wl_domains" if kind == "domain" else "wl_ips"
-                lst = list(cfg.get(key) or [])
-                if val in lst:
-                    print(f"    已存在，跳过：{val}"); continue
-                lst.append(val); cfg[key] = lst; added += 1
-                print(f"    {G}已添加{N} [{'域名' if kind=='domain' else 'IP'}] {val}")
-            if added:
-                cnblock_save(cfg)
-                if cfg.get("enabled"):
-                    apply_cn_block(cfg)                  # 已开启则立即生效
-                else:
-                    print("    （当前未开启屏蔽，已保存；开启时会自动带上）")
-        elif c == "2":
-            if not items:
-                continue
-            s = _ask("  删除哪几条(逗号分隔如 1,3；a=全部；回车取消): ").strip().lower()
-            if not s:
-                continue
-            if s in ("a", "all"):
-                idxs = list(range(len(items)))
-            else:
-                idxs = []
-                for p in s.replace("，", ",").split(","):
-                    p = p.strip()
-                    if p.isdigit() and 1 <= int(p) <= len(items):
-                        idxs.append(int(p) - 1)
-                    elif p:
-                        print(f"    {R}忽略无效序号 {p!r}{N}")
-                if not idxs:
-                    continue
-            gone = [items[i] for i in sorted(set(idxs))]
-            cfg["wl_domains"] = [d for d in doms if ("域名", d) not in gone]
-            cfg["wl_ips"] = [i for i in ips if ("IP", i) not in gone]
-            cnblock_save(cfg)
-            for kind, v in gone:
-                print(f"    已删除 [{kind}] {v}")
-            if cfg.get("enabled"):
-                apply_cn_block(cfg)
+            if s:
+                added = _manual_add_domains(cfg, s)
+        elif c in ("2", "3"):
+            kind = "geosite" if c == "2" else "geoip"
+            hint = "openai,claude" if kind == "geosite" else "us,hk"
+            s = _ask(f"  输入 {kind} 类别(可逗号分隔，如 {hint}): ").strip()
+            if s:
+                added = _manual_add_geo(cfg, kind, s)
+        elif c == "4":
+            _manual_delete_menu()
+            continue
         elif c in ("0", ""):
             return
+        if added:
+            cnblock_save(cfg)
+            if cfg.get("enabled"):
+                apply_cn_block(cfg)                      # 已开启则立即生效
+            else:
+                print("    （当前未开启屏蔽，已保存；开启时会自动带上）")
 
 def rule_update_menu():
     """5 规则更新：立即更新 / 每天自动更新开关（屏蔽规则 + 放行名单一起）。"""
@@ -1232,6 +1376,7 @@ def menu():
         on = cfg.get("enabled")
         wl = {"author": "作者名单", "custom": "自定义名单", "none": "不放行"}.get(cfg.get("wl_mode", "none"), "不放行")
         _d, _i = _wl_custom(cfg)
+        _gs, _gi = _manual_geo(cfg)
         # 3 自定义放行名单脚本链接：规则集 + 单条域名/IP，可抄样板改；5 规则更新：立即更新 + 每天 02:55 自动更新开关
         ui_title("屏蔽中国域名和 IP")
         ui_url("自定义放行名单链接", cfg.get("wl_url") or "", "94")
@@ -1239,7 +1384,9 @@ def menu():
         ui_items([(1, "屏蔽中国域名和 IP", _hl("1;32", "已开（再选可关闭）") if on else "未开"),
                   (2, "放行白名单", wl),
                   (3, "自定义放行名单链接", None),
-                  (4, "单条放行域名 / IP", f"{len(_d)} 个域名 + {len(_i)} 个 IP" if (_d or _i) else None),
+                  (4, "放行规则（手动添加，优先于不放行）",
+                   f"{len(_d)} 域名 + {len(_i)} IP + {len(_gs) + len(_gi)} 组 geosite/geoip"
+                   if (_d or _i or _gs or _gi) else None),
                   (5, "规则更新", None),
                   (6, "卸载（清掉屏蔽规则）", None),
                   (0, "退出", None)])
@@ -1253,6 +1400,7 @@ def menu():
         elif c == "2":
             print()
             ui_items([(1, "作者名单", None), (2, "自定义名单", None), (3, "不放行", None), (0, "返回", None)])
+            ui_tip("不放行只关作者名单和自定义链接；菜单 4 手动添加的规则永远放行")
             s = _ask("选择: ").strip()
             if s == "1":   cfg["wl_mode"] = "author"
             elif s == "2": cfg["wl_mode"] = "custom"
