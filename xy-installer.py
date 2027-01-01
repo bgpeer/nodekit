@@ -7207,16 +7207,19 @@ def rename_prefix():
 
 def _dedup_names(links):
     """多机聚合后可能有同名节点（两台同前缀+同协议）→ mihomo/sing-box 不许重名。
-       只给『撞名』的加小上标前缀区分（¹²³…），没撞的保持原样、干净。"""
+       只给『撞名』的加小上标前缀区分（¹²³…），没撞的保持原样、干净。
+       单机多落地已带上标的（¹SOCKS5/²SOCKS5）聚合时先剥掉旧上标按本名重新编号，
+       不叠成 ¹¹SOCKS5；两台各两个没填名的落地聚合后是 ¹²³⁴SOCKS5。"""
     names = [_link_name(u) for u in links]
+    bases = [re.sub(r"^[⁰¹²³⁴⁵⁶⁷⁸⁹]+", "", n) or n for n in names]
     from collections import Counter
-    cnt = Counter(n for n in names if n)
-    dup = {n for n, c in cnt.items() if c > 1}
+    cnt = Counter(b for b in bases if b)
+    dup = {b for b, c in cnt.items() if c > 1}
     idx, out = {}, []
-    for u, nm in zip(links, names):
-        if nm in dup:
-            idx[nm] = idx.get(nm, 0) + 1
-            out.append(_link_rename(u, _sup(idx[nm]) + nm))       # ¹🇯🇵… ²🇯🇵…（旗子仍在，国家分组照常命中）
+    for u, nm, base in zip(links, names, bases):
+        if base in dup:
+            idx[base] = idx.get(base, 0) + 1
+            out.append(_link_rename(u, _sup(idx[base]) + base))   # ¹🇯🇵… ²🇯🇵…（旗子仍在，国家分组照常命中）
         else:
             out.append(u)
     return out
@@ -11780,7 +11783,7 @@ def bt_menu():
 # 2026-12-28 仓库主人批准先把架构做出来（他还没有家宽 IP、没法真机实验，本地模拟验证）。
 # 形态：可逐个添加多个落地（2027-01-01 仓库主人要求）；每个落地在 VPS 上多开一个
 #       shadowsocks 2022 入站当「家宽入口」，订阅里多一个自定义名节点（没填名默认「SOCKS5」，填了「名称·SOCKS5」，
-#       重名自动加序号）；出口是买来的家宽 SOCKS5（sing-box socks 出站 / xray socks 出站，
+#       重名统一加上标 ¹²³ 区分）；出口是买来的家宽 SOCKS5（sing-box socks 出站 / xray socks 出站，
 #       凭据只进核心配置与 HOME_STATE 0600 文件，绝不进订阅/链接/日志；聚合机只拿到
 #       ss 节点链接，拿不到落地机凭据）。逐个删除只撤那一个，其他落地不受影响。
 # 为什么入站选 ss2022：不需要域名/证书/SNI（无域名、三种 443 布局、私有 DNS 隐藏域名全兼容，
@@ -11987,19 +11990,44 @@ def _home_clean_name(s):
     return "" if s == "家宽" else s          # 老默认名「家宽」等同没填
 
 def _home_node_name(landing):
-    """家宽节点名（仓库主人 2027-01-01 规格）：没填名称就是「SOCKS5」，
-       填了是「名称·SOCKS5」（如 us🏠·SOCKS5）。存量老默认「家宽/家宽2」按没填算，
-       自愈同步链接时自动改名。landing 可以是落地 dict 或名字串。"""
+    """家宽节点本名（仓库主人 2027-01-01 规格）：没填名称就是「SOCKS5」，
+       填了是「名称·SOCKS5」（如 us🏠·SOCKS5）。存量老默认「家宽/家宽2」与旧去重名
+       「SOCKS5-2/SOCKS52」都按没填算，自愈同步链接时自动改名；同名之间的区分
+       不在本名里做，由 _home_display_names 统一加上标。landing 可以是 dict 或名字串。"""
     raw = landing.get("name", "") if isinstance(landing, dict) else str(landing or "")
     raw = raw.strip()
-    m = re.fullmatch(r"家宽(\d*)", raw)
-    if not raw or m:
-        return "SOCKS5" + (m.group(1) if m else "")
-    if raw == "SOCKS5" or raw.endswith("·SOCKS5") or re.fullmatch(r"SOCKS5-\d+", raw):
+    if not raw or re.fullmatch(r"家宽\d*", raw) or re.fullmatch(r"SOCKS5-?\d*", raw):
+        return "SOCKS5"
+    if raw.endswith("·SOCKS5"):
         return raw
     return raw + "·SOCKS5"
 
-def _home_link(landing, host=None):
+def _home_display_names(landings):
+    """全部落地的最终节点名（与 landings 等长对齐）：本名撞了的统一加小上标前缀
+       区分（¹SOCKS5/²SOCKS5、¹us🏠·SOCKS5/²us🏠·SOCKS5），没撞的保持本名。
+       与聚合 _dedup_names 同一样式；菜单列表与订阅链接共用这一份，名字对得上。
+       按全部落地算（不看加入配置开关）：关掉一个的写入，另一个名字不跟着变。"""
+    bases = [_home_node_name(l) for l in landings]
+    from collections import Counter
+    cnt = Counter(bases)
+    idx, out = {}, []
+    for b in bases:
+        if cnt[b] > 1:
+            idx[b] = idx.get(b, 0) + 1
+            out.append(_sup(idx[b]) + b)
+        else:
+            out.append(b)
+    return out
+
+def _home_disp_name(st, landing):
+    """某个落地在当前状态下的最终节点名（菜单屏上显示用）。"""
+    landings = _home_landings(st)
+    for l, nm in zip(landings, _home_display_names(landings)):
+        if l.get("id") == landing.get("id"):
+            return nm
+    return _home_node_name(landing)
+
+def _home_link(landing, host=None, name=None):
     """家宽节点 ss:// 链接（只含入站参数，落地机凭据不在里面）。
 
        节点名只用落地机设置的名称、不加中转机国旗/机器名前缀（仓库主人 2027-01-01）：
@@ -12008,7 +12036,7 @@ def _home_link(landing, host=None):
        入站端口识别替换，不留双份。"""
     if host is None:
         host = G.get("host") or _installed_state()[0].get("host") or public_ip()
-    name = _home_node_name(landing)
+    name = name or _home_node_name(landing)
     h = f"[{host}]" if ":" in str(host) and not str(host).startswith("[") else host
     return (f"ss://{ss_userinfo(landing.get('method', HOME_METHOD), landing['in_password'])}"
             f"@{h}:{landing['in_port']}#{urllib.parse.quote(name)}")
@@ -12242,7 +12270,8 @@ def _home_sync_links(st, refresh_sub=True, old_st=None):
        存量机器下一次同步自动搬正。落地机凭据从不进链接。逐个删落地时只撤它那条，
        其他落地的链接原样重写。"""
     landings = _home_landings(st)
-    links_out = [_home_link(l) for l in landings if _home_in_sub(l)]
+    links_out = [_home_link(l, name=nm) for l, nm in zip(landings, _home_display_names(landings))
+                 if _home_in_sub(l)]
     if not os.path.exists(NODE_FILE):
         return links_out
     old_links, ports = set(), set()
@@ -12300,8 +12329,10 @@ def _home_links_heal():
         links = _home_sync_links(st)
         if open(NODE_FILE, encoding="utf-8").read() == before:
             return False
+        by_id = {l["id"]: u for l, u in zip(
+            [x for x in st["landings"] if _home_in_sub(x)], links)}
         for l in st["landings"]:
-            l["link"] = _home_link(l) if _home_in_sub(l) else ""
+            l["link"] = by_id.get(l["id"], "")
         _home_save(st)
         return True
     except Exception:
@@ -12360,8 +12391,10 @@ def _home_apply(st, refresh_sub=True, restart=True, old_st=None):
         except Exception: pass
     links = _home_sync_links(norm, refresh_sub=refresh_sub, old_st=old_st)
     if norm:
+        by_id = {l["id"]: u for l, u in zip(
+            [x for x in norm["landings"] if _home_in_sub(x)], links)}
         for l in norm["landings"]:
-            l["link"] = _home_link(l) if _home_in_sub(l) else ""
+            l["link"] = by_id.get(l["id"], "")
         _home_save(norm)
     else:
         try: os.remove(HOME_STATE)
@@ -12538,19 +12571,6 @@ def _home_report(ok, errors, done):
             print(f"    {svc}: {msg.splitlines()[-1] if msg else '校验失败'}")
     return ok
 
-def _home_unique_name(st, name, exclude_id=None):
-    """节点名去重（按最终节点名比）：重名自动加序号（us🏠2·SOCKS5；
-       没填名的第二个是 SOCKS5-2），订阅里才分得清。"""
-    taken = {_home_node_name(l) for l in _home_landings(st) if l["id"] != exclude_id}
-    if _home_node_name(name) not in taken:
-        return name
-    n = 2
-    while True:
-        cand = f"SOCKS5-{n}" if not name else f"{name}{n}"
-        if _home_node_name(cand) not in taken:
-            return cand
-        n += 1
-
 def _home_add_or_edit(st, landing=None):
     """逐个添加/修改落地。st=None 是第一个；landing=None 是新增一个。
        返回新状态或 None（取消/失败，原状态不动）。"""
@@ -12592,7 +12612,7 @@ def _home_add_or_edit(st, landing=None):
         cur.pop("exit_ip", None); cur.pop("exit_region", None)
         target = cur
     else:
-        name = _home_unique_name(new, _home_clean_name(_ask("  节点名称（回车默认「SOCKS5」，填了显示「名称·SOCKS5」）: ")))
+        name = _home_clean_name(_ask("  节点名称（回车默认「SOCKS5」，填了显示「名称·SOCKS5」）: "))
         used_ports = {int(l["in_port"]) for l in new["landings"]}
         in_port = next_port("tcp")
         while in_port in used_ports:
@@ -12608,7 +12628,7 @@ def _home_add_or_edit(st, landing=None):
             new["split_target"] = lid
     ok, errors, links = _home_apply(new, old_st=st)
     done = (f"落地机已{'修改' if landing else '添加'}，订阅里{'多了一个' if not landing else '有'}"
-            f"「{_home_node_name(target)}」节点（刷新订阅生效）"
+            f"「{_home_disp_name(new, target)}」节点（刷新订阅生效）"
             if _home_in_sub(target) else
             f"落地机已{'修改' if landing else '添加'}（写入订阅配置关着，节点不进订阅；菜单 9 → 4 打开）")
     if not _home_report(ok, errors, done):
@@ -12692,7 +12712,7 @@ def _home_landing_menu(st, landing_id):
         landing = next((l for l in st["landings"] if l["id"] == landing_id), None)
         if not landing:
             return st
-        ui_title(f"家宽落地「{_home_node_name(landing)}」")
+        ui_title(f"家宽落地「{_home_disp_name(st, landing)}」")
         ui_kv("落地机", f"{landing['server']}:{landing['port']}"
               + ("（有账号密码）" if landing.get("username") else "（无账号）"))
         ui_kv("家宽节点", f"入站端口 {landing['in_port']}，ss2022，"
@@ -12707,7 +12727,7 @@ def _home_landing_menu(st, landing_id):
             ui_kv("分流出口", "当前分流规则命中走这个落地")
         ui_line()
         ui_items([(1, "修改落地机（地址/端口/账号/密码）", None),
-                  (2, "节点改名", _home_node_name(landing)),
+                  (2, "节点改名", _home_disp_name(st, landing)),
                   (3, "UDP 开关", "开" if landing.get("udp") else "关"),
                   (4, "加入配置（写入订阅）", "开" if _home_in_sub(landing) else "关"),
                   (5, "连通测试（出口 IP/地区/UDP）", None),
@@ -12718,15 +12738,14 @@ def _home_landing_menu(st, landing_id):
             if new:
                 st = new
         elif c == "2":
-            raw = _ask(f"  新名称（回车不改「{_home_node_name(landing)}」，"
+            raw = _ask(f"  新名称（回车不改「{_home_disp_name(st, landing)}」，"
                        f"填了显示「名称·SOCKS5」）: ")
             name = _home_clean_name(raw) if raw.strip() else landing.get("name", "")
-            name = _home_unique_name(st, name, exclude_id=landing_id)
             if name != landing.get("name"):
                 old = copy.deepcopy(st)
                 landing["name"] = name
                 if not _home_report(*_home_apply(st, old_st=old)[:2],
-                                     f"已改名为「{_home_node_name(name)}」（刷新订阅生效）"):
+                                     f"已改名为「{_home_disp_name(st, landing)}」（刷新订阅生效）"):
                     st.clear(); st.update(old)
         elif c == "3":
             if not landing.get("udp") and not port_free(int(landing["in_port"]), "udp"):
@@ -12756,10 +12775,10 @@ def _home_landing_menu(st, landing_id):
             _home_show_test(st, landing)
         elif c == "6":
             rest = [l for l in st["landings"] if l["id"] != landing_id]
-            ui_warn(f"删除落地「{_home_node_name(landing)}」：它的节点从订阅消失、"
+            ui_warn(f"删除落地「{_home_disp_name(st, landing)}」：它的节点从订阅消失、"
                     f"入站关闭、本机存的凭据删除"
                     + ("；其他落地不受影响" if rest else "；这是最后一个落地，分流规则一并清掉")
-                    + ("；分流出口将改走「" + _home_node_name(rest[0]) + "」"
+                    + ("；分流出口将改走「" + _home_disp_name(st, rest[0]) + "」"
                        if rest and _home_split_target(st) is landing else ""))
             if _ask("  确认删除? y 确认 / n 返回: ").strip().lower() in ("y", "yes"):
                 old = copy.deepcopy(st)
@@ -12770,7 +12789,7 @@ def _home_landing_menu(st, landing_id):
                         new["split_target"] = new["landings"][0]["id"]
                     ok, errors, _ = _home_apply(new, old_st=old)
                     if _home_report(ok, errors,
-                                     f"落地「{_home_node_name(landing)}」已删除"
+                                     f"落地「{_home_disp_name(st, landing)}」已删除"
                                      "（刷新订阅后它的节点消失，其他落地照常）"):
                         return new
                 else:
@@ -12790,12 +12809,12 @@ def _home_split_menu(st):
             return
         ui_title("按目标域名分流规则出口")
         target = _home_split_target(st)
-        ui_kv("分流", f"开：所有节点命中规则走「{_home_node_name(target)}」、其余直出"
+        ui_kv("分流", f"开：所有节点命中规则走「{_home_disp_name(st, target)}」、其余直出"
               if st.get("split") else "关：只有选家宽节点才走对应落地、其余节点直出")
         ui_line()
         ui_items([(1, "分流开关", "开" if st.get("split") else "关"),
                   (2, "分流规则（增删/预设）", f"{len(_home_rules(st))} 条"),
-                  (3, "分流出口（规则命中走哪个落地）", _home_node_name(target)),
+                  (3, "分流出口（规则命中走哪个落地）", _home_disp_name(st, target)),
                   (0, "返回", None)])
         c = _ask("选择: ").strip()
         if c == "1":
@@ -12803,7 +12822,7 @@ def _home_split_menu(st):
             st["split"] = not st.get("split")
             target = _home_split_target(st)
             if _home_report(*_home_apply(st, old_st=old)[:2],
-                            f"分流已开：所有节点命中规则走「{_home_node_name(target)}」、其余直出"
+                            f"分流已开：所有节点命中规则走「{_home_disp_name(st, target)}」、其余直出"
                             "（家宽节点本身永远走自己那个落地）"
                             if st["split"] else "分流已关：只有选家宽节点才走对应落地、其余节点直出"):
                 if st["split"] and not _home_rules(st):
@@ -12814,13 +12833,13 @@ def _home_split_menu(st):
             _home_rules_menu(st)
         elif c == "3":
             for i, l in enumerate(st["landings"], 1):
-                print(f"  {i}. 「{_home_node_name(l)}」 {l['server']}:{l['port']}")
+                print(f"  {i}. 「{_home_disp_name(st, l)}」 {l['server']}:{l['port']}")
             n = _ask("  分流规则命中走第几个落地（编号，回车不改）: ").strip()
             if n.isdigit() and 1 <= int(n) <= len(st["landings"]):
                 old = copy.deepcopy(st)
                 st["split_target"] = st["landings"][int(n) - 1]["id"]
                 if not _home_report(*_home_apply(st, old_st=old)[:2],
-                                     f"分流出口已改走「{_home_node_name(st['landings'][int(n) - 1])}」"):
+                                     f"分流出口已改走「{_home_disp_name(st, st['landings'][int(n) - 1])}」"):
                     st.clear(); st.update(old)
         elif c in ("0", ""):
             return
@@ -12837,12 +12856,12 @@ def home_menu():
         if st:
             for i, l in enumerate(st["landings"], 1):
                 mark = "，分流出口" if st.get("split") and _home_split_target(st) is l else ""
-                print(f"  {i}. 「{_home_node_name(l)}」 {l['server']}:{l['port']}"
+                print(f"  {i}. 「{_home_disp_name(st, l)}」 {l['server']}:{l['port']}"
                       + (f" 出口 {l['exit_ip']}" if l.get("exit_ip") else "")
                       + f"（UDP {'开' if l.get('udp') else '关'}，"
                         f"加入配置 {'开' if _home_in_sub(l) else '关'}{mark}）")
             target = _home_split_target(st)
-            ui_kv("分流", f"开：所有节点命中规则走「{_home_node_name(target)}」、其余直出"
+            ui_kv("分流", f"开：所有节点命中规则走「{_home_disp_name(st, target)}」、其余直出"
                   if st.get("split") else "关：只有选家宽节点才走对应落地、其余节点直出")
         else:
             print("  还没加落地机。买了家宽 SOCKS5 后选 1 添加，订阅里会多一个家宽节点；"
@@ -12867,7 +12886,7 @@ def home_menu():
             continue
         elif c == "2":
             for i, l in enumerate(st["landings"], 1):
-                print(f"  {i}. 「{_home_node_name(l)}」 {l['server']}:{l['port']}")
+                print(f"  {i}. 「{_home_disp_name(st, l)}」 {l['server']}:{l['port']}")
             n = _ask("  管理第几个落地（编号，回车返回）: ").strip()
             if n.isdigit() and 1 <= int(n) <= len(st["landings"]):
                 _home_landing_menu(st, st["landings"][int(n) - 1]["id"])
@@ -12888,7 +12907,7 @@ def home_menu():
                 if not writing and st.get("split"):
                     target = _home_split_target(st)
                     print("  提示：分流开着，列表里没有家宽节点可选，"
-                          f"但命中规则的流量仍按规则走「{_home_node_name(target)}」。")
+                          f"但命中规则的流量仍按规则走「{_home_disp_name(st, target)}」。")
             else:
                 st.clear(); st.update(old)
         elif c in ("0", ""):
