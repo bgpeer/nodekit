@@ -410,6 +410,136 @@ try:
 except Exception as e:
     chk(isinstance(e, ConnectionRefusedError), "模拟：不可达明确报错")
 
+
+# ── 菜单 9 布局（仓库主人规格）：顶层 1添加/2管理/3分流子菜单/4写入订阅配置 ──
+json.dump(SB0, open(f"{m.SB_DIR}/config.json", "w"))
+json.dump(XR0, open(f"{m.XRAY_DIR}/config.json", "w"))
+open(m.NODE_FILE, "w").write("vless://" + "uuid" + "@" + "node.example:443#🇺🇸USA·reality-vision\n" + TAIL)
+menu_st = {"landings": [landing(name="us🏠"),
+                        landing(id="2", server="jp.example", username="u2", password="pw2-secret",
+                                name="jp🏠", in_port=23457,
+                                in_password="AAAAAAAAAAAAAAAAAAAAAQ==")],
+           "split": False, "rules": ["netflix.com"], "presets": [], "split_target": "2"}
+ok, errs, menu_lks = m._home_apply(menu_st)
+chk(ok and len(menu_lks) == 2, "菜单布局准备：两个落地都写入订阅")
+
+def drive_menu(answers):
+    """喂一串菜单输入跑 home_menu，返回屏上文字。"""
+    queue = list(answers)
+    old_ask = m._ask
+    m._ask = lambda prompt="": queue.pop(0)
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            m.home_menu()
+    finally:
+        m._ask = old_ask
+    chk(not queue, f"菜单输入全部消费 {answers}")
+    return buf.getvalue()
+
+out = drive_menu(["3", "0", "0"])
+top = ["1. 添加新落地（逐个添加，可加多个）",
+       "2. 管理落地（选择一个：修改/改名/开关/测试/删除）　当前：2 个",
+       "3. 按目标域名分流规则出口　当前：关",
+       "4. 写入订阅配置　当前：开",
+       "0. 返回"]
+chk(all(t in out for t in top)
+    and [out.index(t) for t in top] == sorted(out.index(t) for t in top),
+    "菜单9顶层顺序/当前值：1添加 2管理(2个) 3分流(关) 4写入订阅(开) 0返回")
+sub = ["1. 分流开关　当前：关",
+       "2. 分流规则（增删/预设）　当前：1 条",
+       "3. 分流出口（规则命中走哪个落地）　当前：jp🏠"]
+chk(all(t in out for t in sub)
+    and [out.index(t) for t in sub] == sorted(out.index(t) for t in sub),
+    "菜单9→3子菜单顺序/当前值：1分流开关(关) 2分流规则(1条) 3分流出口(jp🏠)")
+# 分流开关在子菜单里拨：顶层第 3 项当前值跟着变
+out = drive_menu(["3", "1", "0", "0"])
+chk(m._home_load()["split"] is True and "1. 分流开关　当前：开" in out
+    and "3. 按目标域名分流规则出口　当前：开" in out,
+    "菜单9→3→1 开分流：子菜单/顶层当前值都变开")
+out = drive_menu(["3", "3", "1", "0", "3", "3", "2", "0", "0"])
+chk(m._home_load()["split_target"] == "2"
+    and "3. 分流出口（规则命中走哪个落地）　当前：us🏠" in out,
+    "菜单9→3→3 改分流出口：当前值显示新落地名")
+drive_menu(["3", "1", "0", "0"])
+chk(m._home_load()["split"] is False, "菜单9→3→1 关分流")
+# 顶层写入订阅配置：全有全无
+out = drive_menu(["4", "0"])
+chk(all(l["in_sub"] is False for l in m._home_load()["landings"])
+    and not any(l.startswith("ss://") for l in m.read_saved_links())
+    and "4. 写入订阅配置　当前：关" in out,
+    "菜单9→4 关：全部落地一起移出订阅、顶层当前值关")
+sbcfg = json.load(open(f"{m.SB_DIR}/config.json"))
+chk({ib["tag"] for ib in sbcfg["inbounds"]} >= {m.HOME_IN_TAG, m.HOME_IN_TAG + "-2"},
+    "菜单9→4 关：核心入站照常保留")
+out = drive_menu(["4", "0"])
+chk(all(l["in_sub"] is True for l in m._home_load()["landings"])
+    and sum(1 for l in m.read_saved_links() if l.startswith("ss://")) == 2
+    and "4. 写入订阅配置　当前：开" in out,
+    "菜单9→4 开：全部落地一起写入订阅、顶层当前值开")
+# 单落地开关拨出的混合状态：顶层如实报部分，拨一次收成全开
+mixed = m._home_load(); mixed["landings"][1]["in_sub"] = False
+m._home_apply(mixed)
+chk(m._home_sub_state(m._home_load()) == "部分（1/2）", "混合状态：顶层报部分（1/2）、不擅自增删")
+out = drive_menu(["4", "0"])
+chk("4. 写入订阅配置　当前：部分（1/2）" in out
+    and all(l["in_sub"] is True for l in m._home_load()["landings"]),
+    "混合状态拨顶层开关：未全开 → 全部写入")
+# 管理落地子菜单：单落地加入配置开关保留作精细控制，编号 1修改…6删除
+out = drive_menu(["2", "1", "4", "0", "0"])
+chk("4. 加入配置（写入订阅）　当前：开" in out and "5. 连通测试（出口 IP/地区/UDP）" in out
+    and "6. 删除这个落地" in out
+    and m._home_load()["landings"][0]["in_sub"] is False
+    and m._home_load()["landings"][1]["in_sub"] is True
+    and "4. 写入订阅配置　当前：部分（1/2）" in out,
+    "管理落地子菜单：单落地加入配置可单独关，顶层随之报部分（1/2）")
+out = drive_menu(["2", "1", "4", "0", "0"])
+chk(all(l["in_sub"] is True for l in m._home_load()["landings"])
+    and "4. 写入订阅配置　当前：开" in out,
+    "单落地加入配置再开：顶层回到全开")
+# 写入订阅关着时新加落地跟随关；打开后全部一起进
+drive_menu(["4", "0"])
+old_port, old_show = m.next_port, m._home_show_test
+m.next_port = lambda proto="tcp": 23458
+m._home_show_test = lambda st_, landing_: True
+queue = ["socks5://u3:pw3-secret" + "@" + "kr.example:1080", "kr🏠"]
+old_ask = m._ask; m._ask = lambda prompt="": queue.pop(0)
+buf = io.StringIO()
+try:
+    with contextlib.redirect_stdout(buf):
+        added = m._home_add_or_edit(m._home_load())
+finally:
+    m._ask, m.next_port, m._home_show_test = old_ask, old_port, old_show
+chk(added and len(added["landings"]) == 3
+    and added["landings"][2]["in_sub"] is False
+    and not any(l.startswith("ss://") for l in m.read_saved_links())
+    and "菜单 9 → 4 打开" in buf.getvalue(),
+    "写入订阅关着时新加落地：跟随关、不进订阅，屏上指到菜单9→4")
+drive_menu(["4", "0"])
+chk(all(l["in_sub"] is True for l in m._home_load()["landings"])
+    and sum(1 for l in m.read_saved_links() if l.startswith("ss://")) == 3,
+    "再开顶层开关：三个落地一起写入订阅")
+# 第一个落地默认写入订阅
+m._home_apply(None, old_st=m._home_load())
+m.next_port = lambda proto="tcp": 23456
+m._home_show_test = lambda st_, landing_: True
+queue = ["socks5://u1:s3cret-pw" + "@" + "home.example:1080", ""]
+m._ask = lambda prompt="": queue.pop(0)
+try:
+    with contextlib.redirect_stdout(io.StringIO()):
+        first = m._home_add_or_edit(None)
+finally:
+    m._ask, m.next_port, m._home_show_test = old_ask, old_port, old_show
+chk(first and first["landings"][0]["in_sub"] is True
+    and any(l.startswith("ss://") for l in m.read_saved_links()),
+    "第一个落地：默认写入订阅配置开")
+m._home_apply(None, old_st=m._home_load())
+# docs 编号同步（README 只挂文档链接、无菜单布局）
+doc09 = open(os.path.join(ROOT, "docs", "09-home-egress.md"), encoding="utf-8").read()
+chk("9 → 3 → 1" in doc09 and "9 → 3 → 2" in doc09 and "9 → 3 → 3" in doc09
+    and "`9 → 4`" in doc09 and "9 → 5" not in doc09 and "加入配置" in doc09,
+    "docs/09 菜单编号同步：分流 9→3 子菜单、写入订阅 9→4")
+
 print()
 if fails:
     print(f"✖ {len(fails)} 项失败"); sys.exit(1)
