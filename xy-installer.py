@@ -12345,8 +12345,10 @@ def _home_xr_cfg(conf, st, core="xray", geo=True):
             outs.append(target)
         new["outbounds"].extend(_home_xr_outbound(l) for l in outs)
         if mine or norm.get("split"):
+            # 插在 BT 规则、cn-block 规则（ruleTag cnblk-）之后：BT > cn-block > 家宽
             at = 0
-            while at < len(rules) and rules[at].get("protocol") == ["bittorrent"]:
+            while at < len(rules) and (rules[at].get("protocol") == ["bittorrent"]
+                                       or str(rules[at].get("ruleTag", "")).startswith("cnblk-")):
                 at += 1
             rules[at:at] = _home_xr_rules(norm, mine, geo=geo)
     sniff = bool(norm and norm.get("split")) or bt_enabled()

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# cn-block.py —— 屏蔽中国域名/IP（sing-box 服务端路由）+ 白名单放行
+# cn-block.py —— 屏蔽中国域名/IP（sing-box + xray 服务端路由，两核共用同一套放行规则）+ 白名单放行
 # 独立文件，方便单独维护；nodekit 主脚本(xy-installer.py)通过子进程调用：
 #   python3 cn-block.py            交互菜单
 #   python3 cn-block.py apply      按已存状态重新注入（未开启则直接跳过）——重装后自动调用
@@ -9,6 +9,12 @@
 # 规则集用 sing-box 远程 srs（.srs binary），并挂 cron 每天北京时间 02:55 定点刷新（屏蔽规则 + 放行名单一起，菜单 5 可关）：
 #   CN 域名 geosite/geolocation-cn.srs、CN IP geoip/cn.srs → reject
 #   白名单（作者名单对齐 vps-net/whitelist-inject.sh 的 WHITELIST_TAGS）→ 命中直连放行
+# xray 没有 srs：routing 里 geosite:/geoip: 引用 + Loyalsoldier 原版 dat（同家宽分流的
+# dat 机制：放 XRAY_DIR、unit 带 XRAY_LOCATION_ASSET、缺了下载/超 7 天刷新/失败留旧；
+# dat 不齐或类别不在 dat 里自动降级，不让整份配置起不来）。放行规则两核同一套：
+# 手动（域名/IP/geosite/geoip，永远放行）→ 作者/自定义名单 → CN 域名/IP 拦，
+# 顺序 BT > cn-block > 家宽 > 直出（xray 规则带 ruleTag cnblk- 前缀，清理只认它，
+# 家宽/BT 规则不误删）。菜单 11 开关一处控制两核。
 import os, re, ast, sys, json, time, hashlib, ipaddress, subprocess, urllib.request, urllib.error
 
 # 出网请求统一的 User-Agent。原来各脚本各报各的家门（xy-installer / media-stack /
@@ -89,6 +95,14 @@ def print(*args, **kw):                   # noqa: A001 —— 故意盖住内置
 
 SB_DIR  = "/etc/sing-box"
 SB_BIN  = "/usr/local/bin/sing-box"
+XRAY_DIR = "/usr/local/etc/xray"
+XRAY_BIN = "/usr/local/bin/xray"
+# xray 的 geosite:/geoip: 引用靠 Loyalsoldier 原版 dat（bgpeer/rules 的类别就是从这两份
+# dat 拆的，类别对得上；同 xy-installer 家宽分流的 HOME_DAT_URLS，两边共用同一份文件）
+DAT_URLS = {
+    "geosite": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/geosite.dat",
+    "geoip":   "https://raw.githubusercontent.com/Loyalsoldier/geoip/release/geoip.dat",
+}
 BGP_DIR = "/etc/bgpeer"
 CNBLOCK_FILE = BGP_DIR + "/cnblock.json"        # 记住是否开启 + 白名单来源
 SELF_PATH    = BGP_DIR + "/cn-block.py"          # cron 调用的本地副本
@@ -103,7 +117,7 @@ SELF_SHA256SUMS_URL = "https://raw.githubusercontent.com/bgpeer/nodekit/main/SHA
 # 本脚本的版本号：自更新「只升不降」用（_self_update_copy 照抄 net-optimize.py 的 auto_update）。
 # 手动改，只动最后一位（1.0.0 → 1.0.1 → … → 1.0.99 → 1.1.0），跟 net-optimize.py 的 VERSION 一个规矩；
 # 主脚本的 ensure_remote_script 也认这个 VERSION，进菜单拉新版时同样不降级。
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 SELFUPD_OFF  = BGP_DIR + "/selfupdate.off"       # 菜单 20 关了脚本自动更新：这里也不换自己
 # 规则集优先走 jsDelivr 镜像（不受 GitHub raw 的 429 限流），回退 raw。
 RULES_CDN    = "https://cdn.jsdelivr.net/gh/bgpeer/rules@main/geo"
@@ -529,12 +543,289 @@ def _whitelist_tags(cfg):
         return d[0]
     return list(CN_WHITELIST)
 
-def apply_cn_block(cfg=None):
-    """把 CN 屏蔽 + 白名单放行规则注入 sing-box 服务端配置并重启（失败回滚）。"""
+# ── xray 侧注入（2027-01-01 仓库主人：「给xray补上」）────────────────────────
+# 以前 cn-block 只注入 sing-box，xray 入站（reality 那几个）的中国流量不拦，屏蔽只有
+# 一半有用。xray 没有 srs：routing 的 geosite:/geoip: 引用 + Loyalsoldier dat。
+# 放行规则与 sing-box 同一套数据（手动永远放行 → 作者/自定义名单 → CN 拦），
+# 规则带 ruleTag cnblk- 前缀，清理只认它：家宽（outboundTag home-egress*）、
+# BT（protocol bittorrent）规则不误删。插入位置在 BT 规则之后、其余规则之前，
+# 优先级 BT > cn-block > 家宽 > 直出（家宽 apply 插入时同样跳过 cnblk- 规则）。
+def _is_cnblk_xr_rule(r):
+    return isinstance(r, dict) and str(r.get("ruleTag", "")).startswith("cnblk-")
+
+def _dat_download(kind):
+    """下载一份 dat 到 XRAY_DIR（先下临时文件、验大小再替换，失败保留旧的）。
+       返回 (是否成功, 内容是否变化)。同家宽 _home_dat_download，两边共用同一份文件。"""
+    path = f"{XRAY_DIR}/{kind}.dat"
+    tmp = path + ".new"
+    try:
+        os.makedirs(XRAY_DIR, exist_ok=True)
+        data = None
+        for u in _mirrors(DAT_URLS[kind]):
+            try:
+                req = urllib.request.Request(u, headers={"User-Agent": HTTP_UA})
+                data = urllib.request.urlopen(req, timeout=60).read()
+                break
+            except Exception:
+                data = None
+        if not data or len(data) <= 100000:
+            raise RuntimeError("下载到的 dat 太小，不像真的")
+        old = open(path, "rb").read() if os.path.exists(path) else b""
+        changed = hashlib.sha256(data).hexdigest() != hashlib.sha256(old).hexdigest()
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+        return True, changed
+    except Exception as e:
+        try: os.remove(tmp)
+        except OSError: pass
+        print(f"  ⚠ {kind}.dat 下载失败（{str(e).splitlines()[-1][:80]}），保留旧的")
+        return False, False
+
+def _ensure_dat(kinds):
+    """确保 XRAY_DIR 里有 dat（缺了下载、超过 7 天尝试刷新、失败保留旧的），并确保
+       xray unit 带 XRAY_LOCATION_ASSET 指到 XRAY_DIR（老机器 unit 没有这行、就地补）。
+       返回 dat 是否齐全（不齐 xray 侧 geo 引用降级，sing-box 侧不受影响）。"""
+    ok = True
+    for kind in kinds:
+        path = f"{XRAY_DIR}/{kind}.dat"
+        fresh = os.path.exists(path) and os.path.getsize(path) > 100000 \
+            and time.time() - os.path.getmtime(path) < 7 * 86400
+        if fresh:
+            continue
+        done, _changed = _dat_download(kind)
+        if not done and not (os.path.exists(path) and os.path.getsize(path) > 100000):
+            ok = False
+    unit = "/etc/systemd/system/xray.service"
+    try:
+        txt = open(unit, encoding="utf-8").read()
+        if "XRAY_LOCATION_ASSET" not in txt and "[Service]" in txt:
+            txt = txt.replace("[Service]\n",
+                              f"[Service]\nEnvironment=XRAY_LOCATION_ASSET={XRAY_DIR}\n", 1)
+            open(unit, "w", encoding="utf-8").write(txt)
+            sh("systemctl daemon-reload", check=False)
+    except OSError:
+        pass
+    return ok
+
+def _xr_check(path):
+    """xray run -test -c 校验（xray 无 check 子命令）。内核太旧不认校验命令按通过处理，
+       避免误伤（同 xy-installer core_check）。"""
+    r = subprocess.run(f"{XRAY_BIN} run -test -c {path}", shell=True, text=True,
+                       capture_output=True)
+    msg = (r.stderr or r.stdout).strip()
+    if r.returncode and re.search(r"unknown command|unknown flag|Run '.*help'", msg):
+        return True
+    return r.returncode == 0
+
+def _xr_cn_rules(data, direct_tag, block_tag, geo_allow=True, geo_block=True):
+    """xray 版 CN 屏蔽规则（顺序同 sing-box）：手动放行 → 作者/自定义名单 → CN 拦。
+       geo_allow=False 时不写手动/名单的 geosite:/geoip: 引用（类别不在 dat 里的降级）；
+       geo_block=False 时一条都不写（dat 不齐：没有拦截、字面放行是空壳，还会让
+       配置看着像已屏蔽；旧 cnblk 规则一并撤掉，免得 dat 没了下次重启起不来）。"""
+    if not geo_block:
+        return []
+    rules = []
+    dom_entries = [f"domain:{d}" for d in data["doms"]]
+    ip_entries = list(data["ips"])
+    if geo_allow:
+        dom_entries += [f"geosite:{c}" for c in data["m_geosite"]]
+        ip_entries += [f"geoip:{c}" for c in data["m_geoip"]]
+    if dom_entries:
+        rules.append({"type": "field", "ruleTag": "cnblk-manual-domain",
+                      "domain": dom_entries, "outboundTag": direct_tag})
+    if ip_entries:
+        rules.append({"type": "field", "ruleTag": "cnblk-manual-ip",
+                      "ip": ip_entries, "outboundTag": direct_tag})
+    if geo_allow and data["wl_tags"]:
+        rules.append({"type": "field", "ruleTag": "cnblk-wl",
+                      "domain": [f"geosite:{t}" for t in data["wl_tags"]],
+                      "outboundTag": direct_tag})
+    if geo_block:
+        rules.append({"type": "field", "ruleTag": "cnblk-cn-site",
+                      "domain": ["geosite:geolocation-cn"], "outboundTag": block_tag})
+        rules.append({"type": "field", "ruleTag": "cnblk-cn-ip",
+                      "ip": ["geoip:cn"], "outboundTag": block_tag})
+    return rules
+
+def _xr_candidate(conf, data, geo_allow=True, geo_block=True):
+    """把 xray 配置变换成注入 cn-block 后的目标态（纯函数，测试直接喂 dict）。
+       先剥旧 cnblk- 规则，插入 BT 规则之后、其余（家宽等）规则之前。"""
+    import copy
+    new = copy.deepcopy(conf)
+    obs = new.get("outbounds") or []
+    direct_tag = block_tag = ""
+    for o in obs:
+        if o.get("protocol") == "freedom" and not direct_tag:
+            o.setdefault("tag", "direct"); direct_tag = o["tag"]
+        if o.get("protocol") == "blackhole" and not block_tag:
+            o.setdefault("tag", "block"); block_tag = o["tag"]
+    if not direct_tag:
+        obs.append({"protocol": "freedom", "tag": "direct"}); direct_tag = "direct"
+    if not block_tag:
+        obs.append({"protocol": "blackhole", "tag": "block"}); block_tag = "block"
+    new["outbounds"] = obs
+    routing = new.get("routing") if isinstance(new.get("routing"), dict) else {}
+    rules = [r for r in routing.get("rules") or [] if not _is_cnblk_xr_rule(r)]
+    inj = _xr_cn_rules(data, direct_tag, block_tag, geo_allow, geo_block)
+    at = 0
+    while at < len(rules) and "bittorrent" in (rules[at].get("protocol") or []):
+        at += 1
+    rules[at:at] = inj
+    if rules:
+        routing["rules"] = rules
+        new["routing"] = routing
+    elif routing:
+        routing.pop("rules", None)
+        if routing:
+            new["routing"] = routing
+        else:
+            new.pop("routing", None)
+    return new
+
+def _xr_write_restart(xr_cfg, conf, backup):
+    """写 xray 配置并重启、确认真的起来；起不来回滚 backup 再重启。返回成没成。"""
+    _write_json(xr_cfg, conf)
+    sh("systemctl restart xray", check=False)
+    for _ in range(10):
+        time.sleep(1)
+        if sh("systemctl is-active xray", check=False) == "active":
+            return True
+    _write_json(xr_cfg, backup)
+    sh("systemctl restart xray", check=False)
+    print("  注入后 xray 未能启动，已回滚到屏蔽前配置（节点照常可用）。")
+    return False
+
+def _apply_xray(data):
+    """把 CN 屏蔽 + 放行注入 xray。无 xray 配置返回 None（没装这个核，不算失败）；
+       dat 不齐/类别不在 dat 里逐级降级（去放行 geo 引用 → 去全部 geo 引用），
+       校验不过绝不写坏配置；sing-box 侧不受影响。"""
+    xr_cfg = f"{XRAY_DIR}/config.json"
+    if not os.path.exists(xr_cfg):
+        return None
+    try:
+        conf = json.load(open(xr_cfg))
+    except Exception as e:
+        print("读取 xray 配置失败:", e); return False
+    backup = json.loads(json.dumps(conf))
+    dat_ok = _ensure_dat(["geosite", "geoip"])
+    tiers = [(True, True), (False, True), (False, False)] if dat_ok else [(False, False)]
+    tmp = xr_cfg + ".cnblk-new.json"
+    chosen = None
+    for geo_allow, geo_block in tiers:
+        cand = _xr_candidate(conf, data, geo_allow, geo_block)
+        if json.dumps(cand, sort_keys=True) == json.dumps(conf, sort_keys=True):
+            chosen = (cand, geo_allow, geo_block)
+            break
+        _write_json(tmp, cand)
+        if _xr_check(tmp):
+            chosen = (cand, geo_allow, geo_block)
+            break
+    try: os.remove(tmp)
+    except OSError: pass
+    if chosen is None:
+        print("  ⚠ xray 侧屏蔽注入校验未过，未改动 xray 配置（sing-box 侧照常）。")
+        return False
+    cand, geo_allow, geo_block = chosen
+    if not geo_block:
+        print("  ⚠ xray 的 dat 不齐，xray 侧中国屏蔽暂未生效（sing-box 侧照常）；"
+              "网络恢复后菜单 5 立即更新或等每天自动刷新会补上。")
+    elif not geo_allow and (data["m_geosite"] or data["m_geoip"] or data["wl_tags"]):
+        print("  ⚠ xray 侧 geosite/geoip 放行未生效（类别不在 dat 里），"
+              "字面域名/IP 放行与 CN 拦截照常，sing-box 侧全部照常。")
+    if json.dumps(cand, sort_keys=True) == json.dumps(conf, sort_keys=True):
+        return geo_block
+    return _xr_write_restart(xr_cfg, cand, backup) and geo_block
+
+def _remove_xray():
+    """撤掉 xray 里的 cnblk- 规则（关屏蔽/卸载时）。无配置/无规则返回 True；
+       写完校验 + 重启确认，起不来回滚。家宽/BT 规则不动。"""
+    xr_cfg = f"{XRAY_DIR}/config.json"
+    if not os.path.exists(xr_cfg):
+        return True
+    try:
+        conf = json.load(open(xr_cfg))
+    except Exception as e:
+        print("处理 xray 配置失败:", e); return False
+    routing = conf.get("routing") if isinstance(conf.get("routing"), dict) else {}
+    if not any(_is_cnblk_xr_rule(r) for r in routing.get("rules") or []):
+        return True
+    backup = json.loads(json.dumps(conf))
+    routing["rules"] = [r for r in routing.get("rules") or [] if not _is_cnblk_xr_rule(r)]
+    if not routing["rules"]:
+        routing.pop("rules", None)
+    if routing:
+        conf["routing"] = routing
+    else:
+        conf.pop("routing", None)
+    tmp = xr_cfg + ".cnblk-new.json"
+    _write_json(tmp, conf)
+    ok = _xr_check(tmp)
+    try: os.remove(tmp)
+    except OSError: pass
+    if not ok:
+        print("  xray 配置校验失败，未改动 xray 侧屏蔽规则。")
+        return False
+    return _xr_write_restart(xr_cfg, conf, backup)
+
+def _dat_refresh():
+    """每天刷新时顺手刷 xray 的 dat：xray 配置里有 cnblk 规则才刷，超 7 天才下、
+       内容变了才重启 xray（同家宽 dat 节奏；两边共用同一份文件，谁先刷谁受益）。"""
+    xr_cfg = f"{XRAY_DIR}/config.json"
+    if not os.path.exists(xr_cfg):
+        return
+    try:
+        conf = json.load(open(xr_cfg))
+    except Exception:
+        return
+    if not any(_is_cnblk_xr_rule(r) for r in (conf.get("routing") or {}).get("rules", [])):
+        return
+    changed = False
+    for kind in ("geosite", "geoip"):
+        path = f"{XRAY_DIR}/{kind}.dat"
+        fresh = os.path.exists(path) and os.path.getsize(path) > 100000 \
+            and time.time() - os.path.getmtime(path) < 7 * 86400
+        if fresh:
+            continue
+        done, ch = _dat_download(kind)
+        changed = changed or (done and ch)
+    _ensure_dat([])                                     # 顺手补 unit 的 XRAY_LOCATION_ASSET
+    if changed:
+        sh("systemctl restart xray", check=False)
+        print(time.strftime("%F %T"), "xray 的 dat 已更新并重启生效")
+
+def _cnblk_data(cfg, probe=True):
+    """两核共用的放行数据：手动域名/IP、手动 geosite/geoip 类别、作者/自定义名单 tag。
+       probe 时先探 srs 是否存在（sing-box 远程 rule_set 用；不存在的类别/tag 两核一起跳过，
+       语义一致）。返回 (data, manual_refs, wl_refs, cn_site_url, cn_ip_url)，
+       manual_refs/wl_refs 是 sing-box 规则集 tag，data 里是类别名本身。"""
+    manual_refs, m_geosite, m_geoip = [], [], []
+    gs, gi = _manual_geo(cfg)
+    for kind, cats, keep in (("geosite", gs, m_geosite), ("geoip", gi, m_geoip)):
+        for cat in cats:
+            if probe and not _rule_url(f"{kind}/{cat}.srs"):
+                print(f"    跳过手动放行 {kind}:{cat}（该规则集不存在）")
+                continue
+            keep.append(cat)
+            manual_refs.append(f"cnblk-manual-{kind}-{cat}")
+    wl_refs, wl_tags = [], []
+    print("  预检白名单规则集…")
+    for t in _whitelist_tags(cfg):
+        if probe and not _rule_url(f"geosite/{t}.srs"):
+            print(f"    跳过 {t}（该规则集不存在）")
+            continue
+        wl_tags.append(t)
+        wl_refs.append("cnblk-wl-" + t)
+    wl_doms, wl_ips = _wl_custom(cfg)
+    data = {"doms": wl_doms, "ips": wl_ips, "m_geosite": m_geosite,
+            "m_geoip": m_geoip, "wl_tags": wl_tags}
+    return data, manual_refs, wl_refs
+
+def _apply_singbox(cfg, data, manual_refs, wl_refs):
+    """把 CN 屏蔽 + 白名单放行注入 sing-box 并重启（失败回滚）。无配置返回 None。"""
     sb_cfg = f"{SB_DIR}/config.json"
     if not os.path.exists(sb_cfg):
-        print("没检测到 sing-box 配置，请先在主脚本『1.安装』。"); return False
-    cfg = cfg or cnblock_load()
+        return None
     try:
         conf = json.load(open(sb_cfg))
     except Exception as e:
@@ -559,34 +850,23 @@ def apply_cn_block(cfg=None):
     # 手动放行规则（菜单 4）：优先级最高、永远生效，不受「不放行」档位影响
     # （不放行只关作者名单与自定义名单链接）。geosite/geoip 类别走远程 srs，
     # tag cnblk-manual- 前缀，清理只认 cnblk-，家宽 home-geo- 不动。
-    manual_refs = []
-    m_geosite, m_geoip = _manual_geo(cfg)
-    for kind, cats in (("geosite", m_geosite), ("geoip", m_geoip)):
+    for kind, cats in (("geosite", data["m_geosite"]), ("geoip", data["m_geoip"])):
         for cat in cats:
             url = _rule_url(f"{kind}/{cat}.srs")
             if url:
-                tag = f"cnblk-manual-{kind}-{cat}"
-                rsets.append({"type": "remote", "tag": tag, "format": "binary", "url": url,
+                rsets.append({"type": "remote", "tag": f"cnblk-manual-{kind}-{cat}",
+                              "format": "binary", "url": url,
                               "download_detour": direct_tag, "update_interval": "24h"})
-                manual_refs.append(tag)
-            else:
-                print(f"    跳过手动放行 {kind}:{cat}（该规则集不存在）")
-
-    wl_refs = []
-    print("  预检白名单规则集…")
-    for t in _whitelist_tags(cfg):
+    for t in data["wl_tags"]:
         url = _rule_url(f"geosite/{t}.srs")
         if url:
-            tag = "cnblk-wl-" + t
-            rsets.append({"type": "remote", "tag": tag, "format": "binary", "url": url,
-                          "download_detour": direct_tag, "update_interval": "24h"})
-            wl_refs.append(tag)
-        else:
-            print(f"    跳过 {t}（该规则集不存在）")
+            rsets.append({"type": "remote", "tag": "cnblk-wl-" + t, "format": "binary",
+                          "url": url, "download_detour": direct_tag,
+                          "update_interval": "24h"})
     cn_site = _rule_url("geosite/geolocation-cn.srs")   # 全部 CN 域名
     cn_ip   = _rule_url("geoip/cn.srs")                 # 全部 CN IP
     if not cn_site or not cn_ip:                         # 只有确认 404 才会走到这（正常不会）
-        print("CN 核心规则集不存在，无法屏蔽。未改动配置。")
+        print("CN 核心规则集不存在，sing-box 侧无法屏蔽。未改动配置。")
         return False
     rsets.append({"type": "remote", "tag": "cnblk-cn-site", "format": "binary", "url": cn_site,
                   "download_detour": direct_tag, "update_interval": "24h"})
@@ -596,7 +876,7 @@ def apply_cn_block(cfg=None):
     # 单条放行（域名/IP）：inline rule_set，域名与 IP 必须拆成两条 headless 规则——
     # 同一条规则里不同字段是 AND 关系，写一起就变成「既要域名匹配又要 IP 匹配」永不命中。
     # 空数组会被 sing-box 判为非法配置，所以没有条目时整个跳过、不注入空壳。
-    wl_doms, wl_ips = _wl_custom(cfg)
+    wl_doms, wl_ips = data["doms"], data["ips"]
     custom_ref = ""
     if wl_doms or wl_ips:
         hr = []
@@ -635,19 +915,11 @@ def apply_cn_block(cfg=None):
     exp["cache_file"] = cf; conf["experimental"] = exp
     _write_json(sb_cfg, conf)
 
-    def _rollback():
-        """回滚到注入前配置，并把 enabled 状态对齐回滚后的实际情况——
-           重装后配置里已无 cnblk 规则时，不再让菜单显示『已开启』误导用户。"""
-        _write_json(sb_cfg, backup)
-        cfg["enabled"] = any(str(r.get("tag", "")).startswith("cnblk-")
-                             for r in (backup.get("route") or {}).get("rule_set", []))
-        cnblock_save(cfg)
-
     r = subprocess.run(f"{SB_BIN} check -c {sb_cfg}", shell=True, text=True, capture_output=True)
     if r.returncode:
-        _rollback()
-        print("注入后配置校验失败，已回滚未生效：\n" + (r.stderr or r.stdout).strip()); return False
-    cfg["enabled"] = True; cnblock_save(cfg)             # 校验已过，状态先落盘：即便重启掐断 SSH，状态也已正确
+        _write_json(sb_cfg, backup)
+        print("注入后 sing-box 配置校验失败，已回滚未生效：\n" + (r.stderr or r.stdout).strip())
+        return False
     sh("systemctl restart sing-box", check=False)
     # 确认真的起来了；万一注入后起不来（比如规则集这会儿全拉不到），回滚到屏蔽前配置，
     # 绝不影响原本能用的节点
@@ -657,20 +929,59 @@ def apply_cn_block(cfg=None):
         if sh("systemctl is-active sing-box", check=False) == "active":
             active = True; break
     if not active:
-        _rollback()
+        _write_json(sb_cfg, backup)
         sh("systemctl restart sing-box", check=False)
-        print("注入后 sing-box 未能启动，已回滚到屏蔽前配置（节点照常可用）。可能是规则集暂时全拉不到，稍后再试。")
+        print("注入后 sing-box 未能启动，已回滚到屏蔽前配置（节点照常可用）。"
+              "可能是规则集暂时全拉不到，稍后再试。")
         return False
-    cfg["enabled"] = True; cnblock_save(cfg)
+    return True
+
+def apply_cn_block(cfg=None):
+    """把 CN 屏蔽 + 白名单放行注入 sing-box / xray 两核并重启（失败各自回滚）。
+       放行规则两核共用同一套（手动永远放行、不放行只关作者/自定义名单）；
+       菜单 11 开关一处控制两核。任一核成功即算开启，另一核失败/降级屏上说明。"""
+    sb_cfg = f"{SB_DIR}/config.json"
+    xr_cfg = f"{XRAY_DIR}/config.json"
+    if not os.path.exists(sb_cfg) and not os.path.exists(xr_cfg):
+        print("没检测到 sing-box / xray 配置，请先在主脚本『1.安装』。"); return False
+    cfg = cfg or cnblock_load()
+    data, manual_refs, wl_refs = _cnblk_data(cfg)
+    sb_ok = _apply_singbox(cfg, data, manual_refs, wl_refs)
+    xr_ok = _apply_xray(data)
+    done = [n for n, ok in (("sing-box", sb_ok), ("xray", xr_ok)) if ok]
+    if not done:
+        cfg["enabled"] = _any_cnblk_present()
+        cnblock_save(cfg)
+        return False
+    cfg["enabled"] = True; cnblock_save(cfg)             # 状态先落盘：即便重启掐断 SSH，状态也已正确
     cfg["wl_sig"] = _wl_sig(cfg); cnblock_save(cfg)     # 记下这次注入的放行名单，凌晨比对用
     setup_cron()                                        # 每天北京 02:55 定点更新（开关在菜单 5）
     extra = ""
-    if wl_doms or wl_ips or manual_refs:
-        extra = (f"，手动放行 {len(wl_doms)} 域名 + {len(wl_ips)} IP"
+    if data["doms"] or data["ips"] or manual_refs:
+        extra = (f"，手动放行 {len(data['doms'])} 域名 + {len(data['ips'])} IP"
                  f" + {len(manual_refs)} 组 geosite/geoip")
     wl_txt = f"放行白名单 {len(wl_refs)} 组" if wl_refs else "不放行白名单"
-    print(f"\n✓ 已开启屏蔽中国域名/IP：{wl_txt}{extra}，其余 CN 域名+IP 一律拦截。")
+    print(f"\n✓ 已开启屏蔽中国域名/IP（{' + '.join(done)}）：{wl_txt}{extra}，"
+          "其余 CN 域名+IP 一律拦截。")
     return True
+
+def _any_cnblk_present():
+    """任一核配置里还有 cnblk 规则（apply 全失败时对齐 enabled 显示，不误导）。"""
+    try:
+        conf = json.load(open(f"{SB_DIR}/config.json"))
+        if any(str(r.get("tag", "")).startswith("cnblk-")
+               for r in (conf.get("route") or {}).get("rule_set", [])):
+            return True
+    except Exception:
+        pass
+    try:
+        conf = json.load(open(f"{XRAY_DIR}/config.json"))
+        if any(_is_cnblk_xr_rule(r)
+               for r in (conf.get("routing") or {}).get("rules", [])):
+            return True
+    except Exception:
+        pass
+    return False
 
 def _sb_check(sb_cfg):
     """sing-box check -c：写坏的配置别重启，直接放回。返回 True=通过。"""
@@ -736,6 +1047,8 @@ def remove_cn_block(silent=False, keep_cfg=False, confirm=True):
                 except Exception: pass
             print("处理配置失败:", e)
             return False
+    if not _remove_xray():                                # xray 侧 cnblk- 规则一并清（家宽/BT 不动）
+        return False
     remove_cron()                                         # 一并撤掉每日刷新的定时任务
     if keep_cfg:
         cfg = cnblock_load()                              # 趁 enabled 还在读：没选过名单的老装机定成「作者名单」存下来
@@ -1090,6 +1403,7 @@ def refresh():
         env = dict(os.environ, CNBLK_FRESH="1")
         os.execve(sys.executable, [sys.executable, SELF_PATH, "refresh"], env)
     setup_cron()                                        # 顺手对齐 cron（老装机按装的那天换算、改过时区）
+    _dat_refresh()                                      # xray 侧 dat 超 7 天刷新，变了才重启 xray
     sig = _wl_sig(cfg)
     if sig is None:
         print(time.strftime("%F %T"), "自定义放行名单链接拉不到，名单这次不动")
