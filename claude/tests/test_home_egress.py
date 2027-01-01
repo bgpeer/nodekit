@@ -24,6 +24,7 @@ m.BT_STATE = os.path.join(TMP, "bt.json")
 m.SB_DIR = os.path.join(TMP, "sing-box"); os.makedirs(m.SB_DIR, exist_ok=True)
 m.XRAY_DIR = os.path.join(TMP, "xray"); os.makedirs(m.XRAY_DIR, exist_ok=True)
 m.NODE_FILE = os.path.join(TMP, "xy-nodes.txt")
+m.LINKS_FILE = os.path.join(TMP, "nodes.links")
 m.STATE_FILE = os.path.join(TMP, "state.json")
 json.dump({"host": "example.com", "prefix": "🇺🇸USA", "sb": ["hy2"], "xray": ["trojan"]},
           open(m.STATE_FILE, "w"))
@@ -136,11 +137,13 @@ chk(m.proto_key(d) == "ss", "proto_key 认 ss")
 # ── apply 全流程（mock 校验/重启）：写配置、链接进 NODE_FILE、订阅刷新、删除 ───
 json.dump(SB0, open(f"{m.SB_DIR}/config.json", "w"))
 json.dump(XR0, open(f"{m.XRAY_DIR}/config.json", "w"))
-open(m.NODE_FILE, "w").write("vless://" + "uuid" + "@" + "node.example:443#🇺🇸USA·reality-vision\n")
+TAIL = "\n# 订阅链接:\nhttps://sub.example/sub.txt\n"
+open(m.NODE_FILE, "w").write("vless://" + "uuid" + "@" + "node.example:443#🇺🇸USA·reality-vision\n" + TAIL)
 s4 = st(name="家宽")
 ok, errs, lk = m._home_apply(s4)
 chk(ok and lk.startswith("ss://"), "apply 成功返回家宽链接")
-chk(lk in open(m.NODE_FILE).read(), "家宽链接进 NODE_FILE")
+chk(lk in m.read_saved_links(), "带 # 尾部：家宽链接进链接段、read_saved_links 读得到")
+chk(open(m.NODE_FILE).read().endswith(TAIL), "带 # 尾部：订阅链接尾部原样保留")
 chk(sub_calls and lk in sub_calls[-1], "订阅刷新含家宽链接")
 chk("s3cret-pw" not in open(m.NODE_FILE).read()
     and all("s3cret-pw" not in " ".join(c) for c in sub_calls), "凭据不进链接文件/订阅")
@@ -154,6 +157,56 @@ chk(json.load(open(f"{m.SB_DIR}/config.json")) == SB0, "删除：sb 配置复原
 # 聚合：.links 只带节点链接
 chk("s3cret-pw" not in lk and "u1" not in lk.split("@")[0].replace("ss://", ""),
     "聚合只拿到 ss 节点链接、拿不到落地机账号")
+
+
+# ── 加入配置开关 / 错位自愈 / 聚合 .links（1/1 真机：链接写到 # 尾部之后读不到）──
+json.dump(SB0, open(f"{m.SB_DIR}/config.json", "w"))
+open(m.NODE_FILE, "w").write("vless://" + "uuid" + "@" + "node.example:443#🇺🇸USA·reality-vision\n" + TAIL)
+s5 = st(name="us🏠")                                   # 老状态：没有 in_sub 字段 = 开
+ok, errs, lk5 = m._home_apply(s5)
+chk(ok and lk5 in m.read_saved_links(), "老状态无 in_sub：默认加入配置")
+m._write_links_file(m.read_saved_links())
+chk(lk5 in open(m.LINKS_FILE).read(), "聚合 .links 含家宽 ss 链接")
+# 改名：新名进链接段、旧名清掉、尾部保留
+s5["name"] = "新家宽"
+ok, errs, lk5b = m._home_apply(s5)
+chk(lk5b in m.read_saved_links() and lk5 not in open(m.NODE_FILE).read()
+    and open(m.NODE_FILE).read().endswith(TAIL), "带 # 尾部改名：新链接进段、旧的清掉")
+# 关加入配置：链接出订阅/.links，核心入站/出站保留
+s5["in_sub"] = False
+ok, errs, lk5c = m._home_apply(s5)
+chk(ok and lk5c == "" and lk5b not in m.read_saved_links(), "加入配置关：链接出 read_saved_links")
+m._write_links_file(m.read_saved_links())
+chk(lk5b not in open(m.LINKS_FILE).read(), "加入配置关：.links 也没有家宽链接")
+sbcfg = json.load(open(f"{m.SB_DIR}/config.json"))
+chk(any(ib["tag"] == m.HOME_IN_TAG for ib in sbcfg["inbounds"])
+    and any(ob["tag"] == m.HOME_OUT_TAG for ob in sbcfg["outbounds"]),
+    "加入配置关：核心入站/出站照常保留")
+chk(m.home_reapply() == "", "加入配置关：home_reapply 返回空、不并进安装链接")
+# 分流开 + 加入配置关：规则照常注入（流量仍按规则走家宽）
+s5["split"] = True
+ok, errs, _ = m._home_apply(s5)
+sbcfg = json.load(open(f"{m.SB_DIR}/config.json"))
+chk(any(r.get("outbound") == m.HOME_OUT_TAG for r in sbcfg["route"]["rules"]),
+    "分流开+加入配置关：分流规则照常生效")
+s5["split"] = False
+m._home_apply(s5)
+# 重新打开：链接回来
+s5["in_sub"] = True
+ok, errs, lk5d = m._home_apply(s5)
+chk(lk5d in m.read_saved_links(), "加入配置重开：链接回订阅")
+# 错位自愈：模拟旧版把链接写到尾部之后
+lines = [l for l in open(m.NODE_FILE).read().splitlines() if l != lk5d]
+open(m.NODE_FILE, "w").write("\n".join(lines) + "\n" + lk5d + "\n")
+chk(lk5d not in m.read_saved_links(), "错位模拟：尾部之后的链接读不到")
+m._home_save(s5)
+chk(m._home_links_heal() is True and lk5d in m.read_saved_links()
+    and open(m.NODE_FILE).read().endswith(TAIL), "自愈：错位链接搬回链接段、尾部保留")
+chk(m._home_links_heal() is False, "自愈幂等：已正常不再动")
+# 删除：链接段与尾部都不留
+ok, errs, _ = m._home_apply(None, old_st=s5)
+chk(ok and lk5d not in open(m.NODE_FILE).read()
+    and open(m.NODE_FILE).read().endswith(TAIL), "带 # 尾部删除：链接清干净、尾部保留")
 
 # ── 解析/规范化 ────────────────────────────────────────────────────────────────
 p = m._home_parse_link("socks5://user:p%40ss" + "@" + "home.example:1080")

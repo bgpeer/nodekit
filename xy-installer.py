@@ -8775,6 +8775,8 @@ def cfg_auto_run():
         print(f"{time.strftime('%F %T')} 已修好自签 vmess 节点")
     if _cdn_links_heal():                       # CDN 节点旧格式链接没撤掉、叠出同名两条：只留该有的那份
         print(f"{time.strftime('%F %T')} 已清掉重复的 CDN 节点")
+    if _home_links_heal():                      # 家宽链接旧版写到 # 尾部之后、订阅读不到：搬正（聚合主机下轮重新生成带上）
+        print(f"{time.strftime('%F %T')} 已把家宽节点写回订阅")
     if _acme_cron_heal():                       # crontab 里 acme.sh 的续期任务没了：补上，不然证书到期全断
         print(f"{time.strftime('%F %T')} 已补上 acme.sh 的证书自动续期任务")
     if fake_site_heal():                        # 伪装站还是老的全网一样的默认页：换成本机生成的（只写静态文件）
@@ -12031,12 +12033,19 @@ def _home_xr_cfg(conf, st, is_home_core):
             new.pop("routing", None)
     return None if json.dumps(new, sort_keys=True) == json.dumps(conf, sort_keys=True) else new
 
+def _home_in_sub(st):
+    """家宽节点是否加入配置（写入订阅）。老状态没这个字段 = 开（添加即写入）。"""
+    return bool(st) and st.get("in_sub") is not False
+
 def _home_sync_link(st, refresh_sub=True, old_st=None):
-    """家宽链接进/出 NODE_FILE 并刷新订阅（同 CDN 节点的路子）。返回当前链接或 ''。
-       识别旧链接：状态里记的上一条 + 同入站端口的 ss 链接；落地机凭据从不进链接。"""
+    """家宽链接进/出 NODE_FILE 并刷新订阅（同 CDN 节点的路子）。返回写入订阅的链接或 ''。
+       链接只进节点链接段、# 订阅链接尾部原样保留——旧版把链接 append 到文件最末尾，
+       落在尾部之后，read_saved_links 遇 # 就停，单机订阅与聚合 .links 都读不到（1/1 真机）。
+       识别旧链接：状态里记的上一条 + 同入站端口的 ss 链接，链接段与尾部里误置的都清掉，
+       存量机器下一次同步自动搬正。落地机凭据从不进链接。"""
+    link = _home_link(st) if _home_in_sub(st) else ""
     if not os.path.exists(NODE_FILE):
-        return _home_link(st) if st else ""
-    lines = [l.strip() for l in open(NODE_FILE, encoding="utf-8") if l.strip()]
+        return link
     src = st or old_st or {}
     old = src.get("link", "")
     in_port = str(src.get("in_port", ""))
@@ -12049,18 +12058,41 @@ def _home_sync_link(st, refresh_sub=True, old_st=None):
             return str(urllib.parse.urlparse(l).port) == in_port and bool(in_port)
         except Exception:
             return False
-    kept = [l for l in lines if not is_home(l)]
-    link = _home_link(st) if st else ""
+    links, tail = _node_file_parts()
+    kept = [l for l in links if not is_home(l)]
     if link:
         kept.append(link)
-    if kept != lines:
+    tail = "".join(l for l in tail.splitlines(keepends=True) if not is_home(l.strip()))
+    text = "\n".join(kept) + ("\n" if kept else "")
+    if tail:
+        text += tail if tail.startswith("\n") else "\n" + tail
+    if text != open(NODE_FILE, encoding="utf-8").read():
         with open(NODE_FILE, "w", encoding="utf-8") as f:
-            f.write("\n".join(kept) + "\n")
+            f.write(text)
         try: os.chmod(NODE_FILE, 0o600)
         except OSError: pass
         if refresh_sub:
             build_subscription(read_saved_links(), new_token=False)
     return link
+
+def _home_links_heal():
+    """存量自愈（仿 _cdn_links_heal）：有落地机、加入配置开着，但家宽链接不在
+       read_saved_links 里（旧版写到 # 尾部之后）或尾部还留着误置链接 → 搬正并刷新订阅。
+       修了返回 True。聚合场景：本机是成员机时，聚合主机要等它自己的 03:20 重新生成
+       （或手动刷新配置）才会把家宽节点带进聚合订阅。"""
+    try:
+        st = _home_load()
+        if not _home_in_sub(st) or not os.path.exists(NODE_FILE):
+            return False
+        before = open(NODE_FILE, encoding="utf-8").read()
+        link = _home_sync_link(st)
+        if open(NODE_FILE, encoding="utf-8").read() == before:
+            return False
+        st["link"] = link
+        _home_save(st)
+        return True
+    except Exception:
+        return False
 
 def _home_apply(st, refresh_sub=True, restart=True, old_st=None):
     """把落地机状态落到两核配置（全有全无、校验不过回滚，同 bt_apply）。
@@ -12321,11 +12353,14 @@ def _home_add_or_edit(st):
         new = dict(st, **got)
     else:
         name = _home_clean_name(_ask("  节点名称（回车默认「家宽」）: "))
-        new = dict(got, name=name, split=False, udp=False, rules=[], presets=[],
+        new = dict(got, name=name, split=False, udp=False, in_sub=True, rules=[], presets=[],
                    core="", in_port=next_port("tcp"), in_password=new_pw(18),
                    method=HOME_METHOD, link="")
     ok, errors, link = _home_apply(new)
-    if not _home_report(ok, errors, f"落地机已{'修改' if st else '添加'}，订阅里多了一个「{new['name']}」节点（刷新订阅生效）"):
+    done = (f"落地机已{'修改' if st else '添加'}，订阅里多了一个「{new['name']}」节点（刷新订阅生效）"
+            if _home_in_sub(new) else
+            f"落地机已{'修改' if st else '添加'}（加入配置关着，节点不进订阅；菜单 9 → 6 打开）")
+    if not _home_report(ok, errors, done):
         return None
     print("  正在测连通性……")
     _home_show_test(new)
@@ -12396,6 +12431,8 @@ def _home_rules_menu(st):
             return
 
 def home_menu():
+    if _home_links_heal():
+        print("\n  ✓ 已把家宽节点写回订阅（刷新订阅生效；聚合订阅需聚合主机重新生成）")
     while True:
         st = _home_load()
         if not (os.path.exists(f"{SB_DIR}/config.json") or os.path.exists(f"{XRAY_DIR}/config.json")):
@@ -12409,6 +12446,8 @@ def home_menu():
             ui_kv("分流", "开：所有节点命中规则走家宽、其余直出" if st.get("split")
                   else "关：只有家宽节点走家宽、其余节点直出")
             ui_kv("UDP", "开（经落地机转发）" if st.get("udp") else "关（UDP 被拒绝，不直出泄漏）")
+            ui_kv("加入配置", "开：家宽节点写入订阅" if _home_in_sub(st)
+                  else "关：节点不进订阅（核心/分流照常）")
         else:
             print("  还没加落地机。买了家宽 SOCKS5 后选 1 添加，订阅里会多一个家宽节点。")
         ui_line()
@@ -12418,8 +12457,9 @@ def home_menu():
                       (3, "分流开关（按目标域名分流）", "开" if st.get("split") else "关"),
                       (4, "分流规则（增删/预设）", f"{len(_home_rules(st))} 条"),
                       (5, "UDP 开关", "开" if st.get("udp") else "关"),
-                      (6, "连通测试（出口 IP/地区/UDP）", None),
-                      (7, "删除落地机", None), (0, "返回", None)])
+                      (6, "加入配置（写入订阅）", "开" if _home_in_sub(st) else "关"),
+                      (7, "连通测试（出口 IP/地区/UDP）", None),
+                      (8, "删除落地机", None), (0, "返回", None)])
             ui_tip("落地机挂了家宽节点直接断开、不回退直出；VPS 到落地机这一段是明文 SOCKS5，商家看得到目标地址")
         else:
             ui_items([(1, "添加落地机", None), (0, "返回", None)])
@@ -12448,6 +12488,8 @@ def home_menu():
                             if st["split"] else "分流已关：只有家宽节点走家宽、其余节点直出"):
                 if st["split"] and not _home_rules(st):
                     print("  提示：规则还是空的，选 4 添加规则或开预设，不然没有流量会走家宽。")
+                if st["split"] and not _home_in_sub(st):
+                    print("  提示：加入配置关着，列表里没有家宽节点可选，但命中规则的流量仍按规则走家宽。")
             else:
                 st["split"] = not st["split"]
         elif c == "4":
@@ -12462,9 +12504,19 @@ def home_menu():
                                  if st["udp"] else "UDP 已关：UDP 被拒绝，不直出泄漏"):
                 st["udp"] = not st["udp"]
         elif c == "6":
+            st["in_sub"] = not _home_in_sub(st)
+            if _home_report(*_home_apply(st)[:2],
+                            "加入配置已开：家宽节点已写入订阅（刷新订阅生效；聚合订阅需聚合主机重新生成）"
+                            if st["in_sub"] else
+                            "加入配置已关：家宽节点已移出订阅（核心入站/出站/分流照常保留）"):
+                if not st["in_sub"] and st.get("split"):
+                    print("  提示：分流开着，列表里没有家宽节点可选，但命中规则的流量仍按规则走家宽。")
+            else:
+                st["in_sub"] = not st["in_sub"]
+        elif c == "7":
             print("  正在测连通性……")
             _home_show_test(st)
-        elif c == "7":
+        elif c == "8":
             ui_warn("删除后家宽节点从订阅消失、分流规则一并清掉，落地机凭据从本机删除")
             if _ask("  确认删除? y 确认 / n 返回: ").strip().lower() in ("y", "yes"):
                 ok, errors, _ = _home_apply(None, old_st=st)
@@ -16016,6 +16068,8 @@ def main_menu():
         print("  ✓ 已修好配置里的中转地址（订阅地址不变，客户端刷新一次订阅即可）")
     if _cdn_links_heal():
         print("  ✓ 已清掉重复的 CDN 节点（订阅地址不变，客户端刷新一次订阅即可）")
+    if _home_links_heal():
+        print("  ✓ 已把家宽节点写回订阅（刷新订阅生效；聚合订阅需聚合主机重新生成）")
     if _acme_cron_heal():
         print("  ✓ 已补上证书自动续期任务（crontab 里原来没有 acme.sh，到期不会自动重签）")
     _v6addr = _ipv6_heal()                       # 分配了 IPv6 却没配上的机器：打开 SLAAC 自动配上
