@@ -12149,6 +12149,18 @@ def _home_in_sub(landing):
     """该落地节点是否加入配置（写入订阅）。老状态没这个字段 = 开（添加即写入）。"""
     return bool(landing) and landing.get("in_sub") is not False
 
+def _home_sub_state(st):
+    """菜单 9 → 4「写入订阅配置」顶层状态：全落地统一写入/移出（仿 CDN 全有全无），
+       in_sub 仍逐落地存。单落地开关拨出的混合状态如实报「部分（x/y）」，
+       不擅自增删节点；顶层开关拨一次即收成全开/全关。"""
+    landings = _home_landings(st)
+    n_in = sum(1 for l in landings if _home_in_sub(l))
+    if landings and n_in == len(landings):
+        return "开"
+    if not n_in:
+        return "关"
+    return f"部分（{n_in}/{len(landings)}）"
+
 def _home_sync_links(st, refresh_sub=True, old_st=None):
     """全部家宽链接进/出 NODE_FILE 并刷新订阅（同 CDN 节点的路子）。返回写入订阅的链接列表。
        链接只进节点链接段、# 订阅链接尾部原样保留——旧版把链接 append 到文件最末尾，
@@ -12510,7 +12522,9 @@ def _home_add_or_edit(st, landing=None):
         while in_port in used_ports:
             in_port = next_port("tcp")
         lid = str(max([int(l["id"]) for l in new["landings"] if str(l["id"]).isdigit()] + [0]) + 1)
-        target = dict(got, id=lid, name=name, udp=False, in_sub=True,
+        # 写入订阅配置是顶层全有全无开关：关着时新加的落地也先不进订阅，第一个默认开
+        in_sub = not new["landings"] or all(_home_in_sub(l) for l in new["landings"])
+        target = dict(got, id=lid, name=name, udp=False, in_sub=in_sub,
                       core="", in_port=in_port,
                       in_password=ss2022_key(HOME_METHOD), method=HOME_METHOD, link="")
         new["landings"].append(target)
@@ -12520,7 +12534,7 @@ def _home_add_or_edit(st, landing=None):
     done = (f"落地机已{'修改' if landing else '添加'}，订阅里{'多了一个' if not landing else '有'}"
             f"「{target['name']}」节点（刷新订阅生效）"
             if _home_in_sub(target) else
-            f"落地机已{'修改' if landing else '添加'}（加入配置关着，节点不进订阅；进该落地菜单打开）")
+            f"落地机已{'修改' if landing else '添加'}（写入订阅配置关着，节点不进订阅；菜单 9 → 4 打开）")
     if not _home_report(ok, errors, done):
         return None
     print("  正在测连通性……")
@@ -12594,7 +12608,9 @@ def _home_rules_menu(st):
             return
 
 def _home_landing_menu(st, landing_id):
-    """单个落地子菜单：修改/改名/UDP/加入配置/测试/逐个删除。返回最新状态。"""
+    """单个落地子菜单：修改/改名/UDP/加入配置/测试/逐个删除。返回最新状态。
+       加入配置是单落地精细控制；菜单 9 → 4 是全部落地一键写入/移出（仿 CDN 全有全无），
+       两层共用 in_sub：单落地拨成混合时顶层如实报「部分（x/y）」。"""
     import copy
     while True:
         landing = next((l for l in st["landings"] if l["id"] == landing_id), None)
@@ -12687,6 +12703,51 @@ def _home_landing_menu(st, landing_id):
         elif c in ("0", ""):
             return st
 
+def _home_split_menu(st):
+    """菜单 9 → 3「按目标域名分流规则出口」子菜单：分流开关/规则/出口。
+       入口 st 只作占位，循环里重读最新状态（规则增删、开关拨动后当前值即时刷新）。"""
+    import copy
+    while True:
+        st = _home_load()
+        if not st:
+            return
+        ui_title("按目标域名分流规则出口")
+        target = _home_split_target(st)
+        ui_kv("分流", f"开：所有节点命中规则走「{target.get('name', '家宽')}」、其余直出"
+              if st.get("split") else "关：只有选家宽节点才走对应落地、其余节点直出")
+        ui_line()
+        ui_items([(1, "分流开关", "开" if st.get("split") else "关"),
+                  (2, "分流规则（增删/预设）", f"{len(_home_rules(st))} 条"),
+                  (3, "分流出口（规则命中走哪个落地）", target.get("name", "家宽")),
+                  (0, "返回", None)])
+        c = _ask("选择: ").strip()
+        if c == "1":
+            old = copy.deepcopy(st)
+            st["split"] = not st.get("split")
+            target = _home_split_target(st)
+            if _home_report(*_home_apply(st, old_st=old)[:2],
+                            f"分流已开：所有节点命中规则走「{target.get('name', '家宽')}」、其余直出"
+                            "（家宽节点本身永远走自己那个落地）"
+                            if st["split"] else "分流已关：只有选家宽节点才走对应落地、其余节点直出"):
+                if st["split"] and not _home_rules(st):
+                    print("  提示：规则还是空的，选 2 添加规则或开预设，不然没有流量会走家宽。")
+            else:
+                st.clear(); st.update(old)
+        elif c == "2":
+            _home_rules_menu(st)
+        elif c == "3":
+            for i, l in enumerate(st["landings"], 1):
+                print(f"  {i}. 「{l.get('name', '家宽')}」 {l['server']}:{l['port']}")
+            n = _ask("  分流规则命中走第几个落地（编号，回车不改）: ").strip()
+            if n.isdigit() and 1 <= int(n) <= len(st["landings"]):
+                old = copy.deepcopy(st)
+                st["split_target"] = st["landings"][int(n) - 1]["id"]
+                if not _home_report(*_home_apply(st, old_st=old)[:2],
+                                     f"分流出口已改走「{st['landings'][int(n) - 1].get('name', '家宽')}」"):
+                    st.clear(); st.update(old)
+        elif c in ("0", ""):
+            return
+
 def home_menu():
     if _home_links_heal():
         print("\n  ✓ 家宽落地已同步到订阅（ss2022 入口，刷新订阅生效；聚合订阅需聚合主机重新生成）")
@@ -12713,14 +12774,12 @@ def home_menu():
         if st:
             ui_items([(1, "添加新落地（逐个添加，可加多个）", None),
                       (2, "管理落地（选择一个：修改/改名/开关/测试/删除）", f"{len(st['landings'])} 个"),
-                      (3, "分流开关（按目标域名分流）", "开" if st.get("split") else "关"),
-                      (4, "分流规则（增删/预设）", f"{len(_home_rules(st))} 条"),
-                      (5, "分流出口（规则命中走哪个落地）",
-                       _home_split_target(st).get("name", "家宽")),
+                      (3, "按目标域名分流规则出口", "开" if st.get("split") else "关"),
+                      (4, "写入订阅配置", _home_sub_state(st)),
                       (0, "返回", None)])
             ui_tip("落地挂了对应家宽节点直接断开、不回退直出；VPS 到落地这一段是明文 SOCKS5，商家看得到目标地址")
         else:
-            ui_items([(1, "添加落地机", None), (0, "返回", None)])
+            ui_items([(1, "添加新落地（逐个添加，可加多个）", None), (0, "返回", None)])
             ui_tip("添加后订阅多一个家宽节点；分流默认关，只有选这个节点才走家宽出口")
         c = _ask("选择: ").strip()
         if c == "1":
@@ -12736,29 +12795,25 @@ def home_menu():
             if n.isdigit() and 1 <= int(n) <= len(st["landings"]):
                 _home_landing_menu(st, st["landings"][int(n) - 1]["id"])
         elif c == "3":
+            _home_split_menu(st)
+        elif c == "4":
+            # 顶层一键全有全无（仿 CDN）：未全部写入（含单落地拨出的混合）→ 全部写入；已全开 → 全部移出
+            writing = _home_sub_state(st) != "开"
             old = copy.deepcopy(st)
-            st["split"] = not st.get("split")
-            target = _home_split_target(st)
+            for l in st["landings"]:
+                l["in_sub"] = writing
             if _home_report(*_home_apply(st, old_st=old)[:2],
-                            f"分流已开：所有节点命中规则走「{target.get('name', '家宽')}」、其余直出"
-                            "（家宽节点本身永远走自己那个落地）"
-                            if st["split"] else "分流已关：只有选家宽节点才走对应落地、其余节点直出"):
-                if st["split"] and not _home_rules(st):
-                    print("  提示：规则还是空的，选 4 添加规则或开预设，不然没有流量会走家宽。")
+                            "写入订阅配置已开：全部家宽节点已写入订阅"
+                            "（刷新订阅生效；聚合订阅需聚合主机重新生成）"
+                            if writing else
+                            "写入订阅配置已关：全部家宽节点已移出订阅"
+                            "（核心入站/出站/分流照常保留）"):
+                if not writing and st.get("split"):
+                    target = _home_split_target(st)
+                    print("  提示：分流开着，列表里没有家宽节点可选，"
+                          f"但命中规则的流量仍按规则走「{target.get('name', '家宽')}」。")
             else:
                 st.clear(); st.update(old)
-        elif c == "4":
-            _home_rules_menu(st)
-        elif c == "5":
-            for i, l in enumerate(st["landings"], 1):
-                print(f"  {i}. 「{l.get('name', '家宽')}」 {l['server']}:{l['port']}")
-            n = _ask("  分流规则命中走第几个落地（编号，回车不改）: ").strip()
-            if n.isdigit() and 1 <= int(n) <= len(st["landings"]):
-                old = copy.deepcopy(st)
-                st["split_target"] = st["landings"][int(n) - 1]["id"]
-                if not _home_report(*_home_apply(st, old_st=old)[:2],
-                                     f"分流出口已改走「{st['landings'][int(n) - 1].get('name', '家宽')}」"):
-                    st.clear(); st.update(old)
         elif c in ("0", ""):
             return
 
