@@ -62,7 +62,7 @@ check("上次注入的指纹作废（再开按当时的名单重新记）", "rs_
 check("屏上一行 ✔，说清名单留着", "已关闭屏蔽（放行名单留着，再开照旧）" in out)
 out = run("0")
 check("关了以后首页照样显示名单：自定义名单、2 个域名 + 1 个 IP、未开",
-      "当前：自定义名单" in out and "2 个域名 + 1 个 IP" in out and "当前：未开" in out)
+      "当前：自定义名单" in out and "2 域名 + 1 IP" in out and "当前：未开" in out)
 check("关着：凌晨不刷新、重装不自动注入", cb.refresh() is None and not SH)
 seed(); d0 = json.load(open(cb.CNBLOCK_FILE)); d0.pop("wl_mode"); json.dump(d0, open(cb.CNBLOCK_FILE, "w"))
 run("1", "y", "0")
