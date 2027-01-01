@@ -261,8 +261,12 @@ chk(nodes[0][1]["cipher"] == "2022-blake3-aes-128-gcm"
     and m.mihomo_to_sb_outbound("ss", nodes[0][1])["method"] == "2022-blake3-aes-128-gcm"
     and "encrypt-method=2022-blake3-aes-128-gcm" in m.shadowrocket_line(nodes[0][1]["name"], nodes[0][1]),
     "ss2022：mihomo/sing-box/小火箭三格式一致")
-chk(m._home_unique_name(multi, "us🏠") == "us🏠2" and m._home_unique_name(multi, "") == "",
-    "多落地：重名自动加序号")
+chk(m._home_display_names([landing(name=""), landing(id="2", name="")]) == ["¹SOCKS5", "²SOCKS5"]
+    and m._home_display_names([landing(name="us🏠"), landing(id="2", name="us🏠")])
+        == ["¹us🏠·SOCKS5", "²us🏠·SOCKS5"]
+    and m._home_display_names([landing(name="us🏠"), landing(id="2", name="jp🏠")])
+        == ["us🏠·SOCKS5", "jp🏠·SOCKS5"],
+    "多落地：同名统一加上标 ¹² 区分、没撞名保持本名")
 # 老单落地状态迁移：凭据/名字/开关不丢，入口换 ss2022 新密钥，端口不变
 legacy = {"server": "home.example", "port": 1080, "username": "u1", "password": "s3cret-pw",
           "name": "us🏠", "split": True, "udp": False, "in_sub": True,
@@ -306,7 +310,7 @@ chk(m._home_clean_name("a·b#c") == "a b c" and m._home_clean_name("") == ""
     and m._home_clean_name("家宽") == "" and m._home_clean_name("us·SOCKS5") == "us",
     "节点名清洗：没填/老默认家宽为空、完整名不叠后缀")
 chk(m._home_node_name("") == "SOCKS5" and m._home_node_name("家宽") == "SOCKS5"
-    and m._home_node_name("家宽2") == "SOCKS52" and m._home_node_name("us🏠") == "us🏠·SOCKS5"
+    and m._home_node_name("家宽2") == "SOCKS5" and m._home_node_name("SOCKS5-2") == "SOCKS5" and m._home_node_name("us🏠") == "us🏠·SOCKS5"
     and m._link_name(m._home_link(landing(name=""))) == "SOCKS5",
     "节点名规格：没填=SOCKS5，填了=名称·SOCKS5，存量老默认自动改名")
 chk(m._home_valid_server("home.example") and not m._home_valid_server("bad host"),
@@ -635,6 +639,40 @@ agg = m.aggregated_links([l1, l2])
 agg_names = [m._link_name(u) for u in agg]
 chk(set(agg_names) == {"¹us🏠·SOCKS5", "²us🏠·SOCKS5"},
     f"聚合两台同名落地：自动加上标区分 {agg_names}")
+
+
+# ── 同名去重上标：单机双 SOCKS5 / 存量旧去重名自愈 / 聚合重新编号 ──────────────
+json.dump(SB0, open(f"{m.SB_DIR}/config.json", "w"))
+open(m.NODE_FILE, "w").write("vless://" + "uuid" + "@" + "node.example:443#🇺🇸USA·reality-vision\n" + TAIL)
+dup_st = {"landings": [landing(name=""), landing(id="2", server="jp.example", name="SOCKS5-2",
+                                               in_port=23457,
+                                               in_password="AAAAAAAAAAAAAAAAAAAAAA==")],
+          "split": False, "rules": [], "presets": [], "split_target": "1"}
+ok, errs, dlks = m._home_apply(dup_st)
+chk(ok and [m._link_name(u) for u in dlks] == ["¹SOCKS5", "²SOCKS5"]
+    and all(u in m.read_saved_links() for u in dlks),
+    "单机双没填名（含存量 SOCKS5-2）：订阅链接 ¹SOCKS5/²SOCKS5")
+chk([l["link"] for l in dup_st["landings"]] == dlks,
+    "单机双 SOCKS5：状态 link 与订阅链接一致（上标名）")
+m._write_links_file(m.read_saved_links())
+chk(all(u in open(m.LINKS_FILE).read() for u in dlks),
+    "单机双 SOCKS5：聚合 .links 带上标名链接")
+# 自动选择组排除不受上标改名影响（按 ss2022 识别）
+_, dup_nodes = m.parse_nodes(dlks)
+chk(m._home_names(dup_nodes) == {"¹SOCKS5", "²SOCKS5"},
+    "上标名家宽仍按 ss2022 识别（自动组排除不靠名字）")
+# 聚合：两台各两个没填名 → 剥旧上标重新编号 ¹²³⁴，不叠 ¹¹
+agg2 = m.aggregated_links(dlks + [u.replace("example.com", "b.example") for u in dlks])
+chk([m._link_name(u) for u in agg2 if u.startswith("ss://")]
+    == ["¹SOCKS5", "²SOCKS5", "³SOCKS5", "⁴SOCKS5"],
+    "聚合两台各双 SOCKS5：重新编号 ¹²³⁴SOCKS5、不叠上标")
+# 删掉一个：剩下的回到本名 SOCKS5
+one_dup = json.loads(json.dumps(dup_st)); one_dup["landings"] = one_dup["landings"][:1]
+ok, errs, olks2 = m._home_apply(one_dup, old_st=dup_st)
+chk(ok and [m._link_name(u) for u in olks2] == ["SOCKS5"]
+    and not any(m._link_name(u) == "²SOCKS5" for u in m.read_saved_links()),
+    "逐个删除后：剩余落地回到本名 SOCKS5")
+m._home_apply(None, old_st=m._home_load())
 
 print()
 if fails:
