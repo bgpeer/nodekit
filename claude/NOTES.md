@@ -379,19 +379,27 @@
   没动的是：固定服务名 / 常量路径 / 内部算出来的端口（int）和 iptables 规则、vnstat 网卡名这类内部值，
   以及 `takeover` 按固定清单删服务/目录 —— 它们到不了用户输入，动了反而容易改坏。
 
-## 家宽落地机（菜单 9，12/28 批准先做架构、无家宽 IP 未真机验证）
+## 家宽落地机（菜单 9，12/28 批准先做架构、2027-01-01 真机验证）
 
-- 入站 = shadowsocks（tag `home-egress-in`，aes-256-gcm）：无域名/证书/SNI 依赖，三种 443 布局、
-  私有 DNS 隐藏域名、聚合全兼容；ss:// 链接走现有管线（为此补了 proto_key ss、sing-box 出站转换、
-  小火箭 ss 配置行——小火箭行格式未 iPhone 核实）。出站 tag `home-egress`（sb socks / xray socks）。
-- 分流开关默认关 = 按入站；开 = 按目标域名/IP 段，两核都注入。优先级 BT > cn-block > 家宽 > 直出。
-  BT 关时若家宽分流开，sniff/sniffing 要留（`_bt_apply_*` 已互让）。UDP 默认关 = 入站 TCP only +
-  分流命中 UDP reject/block，绝不直出；落地机挂不回退。
-- 状态 `home-egress.json` 0600（凭据/规则/入站端口密码）；重装钩子 `home_reapply()` 在 bt_reapply 后；
-  增删协议按 tag 保留家宽入站；删除/卸载清状态文件（已进 _NODE_OWNED/_PRIV_FILES）。
-- 本地模拟：claude/tests/test_home_egress.py 起假 SOCKS5 服务端测认证/转发/错密码/UDP。
+- 多落地（2027-01-01 仓库主人要求逐个添加/逐个删除）：状态 `home-egress.json` 0600
+  改为 `{"landings":[…],"split","rules","presets","split_target"}`；老单落地自动迁移为
+  第一项（凭据/名字/开关不丢）。每个落地独立 ss2022 入站（tag `home-egress-in`/`-2`…）、
+  SOCKS5 出站、节点名（重名加序号）、UDP/加入配置开关、连通测试、删除（确认+后果说明，
+  删分流出口自动回落第一个，删最后一个清规则+状态文件）。
+- 入口 ss2022 `2022-blake3-aes-128-gcm`（密钥 `ss2022_key()` 定长 base64）：无域名/证书/SNI
+  依赖，三种 443 布局、私有 DNS 隐藏域名、聚合全兼容；ss:// 链接走现有管线三格式。
+  老 aes-256-gcm 存量迁移时换 method+新密钥（端口/节点名不变），`_home_load` 迁移即落盘
+  （密钥不能每次加载都换），`_home_links_heal` 触发 apply（cfg-auto/主菜单/菜单 9）。
+- 分流：开关/规则全局共用一套，命中走 `split_target` 指定落地（默认第一个，菜单 9→5 选）；
+  家宽节点入站永远走自己那个落地。优先级 BT > cn-block > 家宽 > 直出。BT 关时若家宽分流开，
+  sniff/sniffing 要留（`_bt_apply_*` 已互让）。UDP 每落地独立、默认关 = 入站 TCP only +
+  分流命中 UDP reject/block，绝不直出；落地挂不回退。凭据只进核心配置+状态文件，
+  聚合只带 ss 节点链接；无落地配置逐字节不变；重装钩子 `home_reapply()` 返回链接列表。
+- 菜单 9：1 添加新落地 / 2 管理落地（选一个进子菜单：1 修改 2 改名 3 UDP 4 加入配置
+  5 测试 6 删除这个落地）/ 3 分流开关 / 4 分流规则 / 5 分流出口。
 - 2027-01-01 真机（Proxy-Seller ISP 一周）：出口纽约通、UDP 不支持；发现家宽链接被
   `_home_sync_link` append 到 NODE_FILE 的 `# 订阅链接:` 尾部之后、订阅读不到（测试夹具
-  缺尾部假绿）。已改走 `_node_file_parts()` 只进链接段 + 尾部误置链接清理 +
-  `_home_links_heal` 自愈（cfg-auto/主菜单/菜单 9），并按 CDN 模式加 `in_sub`「加入配置」
-  开关（菜单 9 → 6，默认开，关时核心/分流保留、home_reapply 返回空）。
+  缺尾部假绿）。已改走 `_node_file_parts()` 只进链接段 + 尾部误置链接清理 + 自愈，
+  并按 CDN 模式加 `in_sub`「加入配置」开关（默认开，关时核心/分流保留）。
+- 本地模拟：claude/tests/test_home_egress.py 起假 SOCKS5 服务端测认证/转发/错密码/UDP，
+  并覆盖多落地逐个增删、ss2022 三格式、老状态迁移、自愈。
