@@ -453,3 +453,15 @@
   清理只认 cnblk-，家宽 home-geo- 互不误删。类别校验/别名同家宽（写错忽略、
   claude→anthropic）；刷新复用既有：每天 02:55 自动 + 菜单 5 立即更新，
   _wl_sig 指纹含手动 geo。cn-block 只注入 sing-box（xray 侧无 cn 屏蔽，老设计）。
+- cn-block 补 xray（2027-01-01 仓库主人：「给xray补上，那我这套放行规则还有用吗」——
+  放行规则两核共用同一套）：cn-block.py 内 _apply_xray 用 routing geosite:/geoip:
+  引用 + Loyalsoldier dat（同家宽 dat 机制/同一份文件，_ensure_dat 缺了下载/超 7 天
+  刷新/失败留旧、unit 补 XRAY_LOCATION_ASSET；每天 02:55 refresh 顺手 _dat_refresh，
+  变了才重启 xray）。xray 规则带 ruleTag cnblk-（manual-domain/manual-ip/wl/cn-site/
+  cn-ip），清理只认它，家宽/BT 不误删；插入 BT 之后，xy-installer 家宽插入扫描同样
+  跳过 cnblk-，优先级 BT > cn-block > 家宽 > 直出两核一致。语义同 sing-box：手动
+  永远放行、不放行只关作者/自定义名单（_cnblk_data 两核共用一份数据，srs 探活跳过的
+  类别/tag 两核一起跳）。降级：类别不在 dat → 去放行 geo 引用、CN 拦保留；dat 不齐 →
+  xray 一条不注入（旧 cnblk 一并撤，免 dat 没了重启起不来）+ 屏上提示，sing-box 照常，
+  任一核成功算开启。单核机器（只有 xray）也能开。关/卸载 _remove_xray 清 xray 侧。
+  cn-block VERSION 升 1.0.1（自更新只升不降，test_cnblock_selfupdate_sha256 同步）。

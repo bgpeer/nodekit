@@ -16,8 +16,8 @@ def check(l, ok):
     global bad; bad += not ok; print(("  ✔ " if ok else "  ✖ ") + l)
 tmp = tempfile.mkdtemp()
 SELF = f"{tmp}/cn-block.py"
-OLD = b'VERSION = "1.0.0"\ndef refresh():\n    pass\n# OLD\n'
-NEW = b'VERSION = "1.0.1"\ndef refresh():\n    pass\n# NEW\n'
+OLD = b'VERSION = "1.0.1"\ndef refresh():\n    pass\n# OLD\n'
+NEW = b'VERSION = "1.0.2"\ndef refresh():\n    pass\n# NEW\n'
 cb.__file__ = SELF
 cb.SELF_PATH = SELF
 cb.SELFUPD_OFF = f"{tmp}/selfupdate.off"
@@ -50,8 +50,8 @@ def run():
     return cb._self_update_copy()
 
 print("一、版本号")
-check("VERSION 在，xy-installer 的 _remote_ver 也认它", cb.VERSION == "1.0.0"
-      and cb._remote_ver(OLD.decode()) == "1.0.0")
+check("VERSION 在，xy-installer 的 _remote_ver 也认它", cb.VERSION == "1.0.1"
+      and cb._remote_ver(OLD.decode()) == "1.0.1")
 check("只认 raw 的 SHA256SUMS", cb.SELF_SHA256SUMS_URL.startswith("https://raw.githubusercontent.com/"))
 
 print("二、换不换")
@@ -76,7 +76,7 @@ check("SHA256SUMS 里没有 cn-block.py 条目：不换", run() is False and ope
 reset(); mode.update(script=OLD, sums="ok")
 check("拉到的是本机同一版：不动，也不去拉 SHA256SUMS", run() is False and open(SELF, "rb").read() == OLD
       and not any("SHA256SUMS" in u for u in calls))
-reset(); mode.update(script=OLD.replace(b'1.0.0', b'0.9.9'), sums="ok")
+reset(); mode.update(script=OLD.replace(b'1.0.1', b'0.9.9'), sums="ok")
 check("拉到的是更旧版（镜像缓存）：不降级", run() is False and open(SELF, "rb").read() == OLD
       and not any("SHA256SUMS" in u for u in calls))
 reset(); mode.update(script="fail", sums="ok")
