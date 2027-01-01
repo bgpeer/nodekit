@@ -36,12 +36,21 @@ m.subprocess.Popen = lambda *a, **k: None
 sub_calls = []
 m.build_subscription = lambda links, new_token=False: sub_calls.append(list(links))
 
-def st(**kw):
-    d = {"server": "home.example", "port": 1080, "username": "u1", "password": "s3cret-pw",
-         "name": "家宽", "split": False, "udp": False, "rules": ["netflix.com"],
-         "presets": [], "core": "sb", "in_port": 23456, "in_password": "in-pw-123",
-         "method": "aes-256-gcm", "link": ""}
+def landing(**kw):
+    d = {"id": "1", "server": "home.example", "port": 1080, "username": "u1",
+         "password": "s3cret-pw", "name": "家宽", "udp": False, "in_sub": True,
+         "core": "sb", "in_port": 23456,
+         "in_password": "AAAAAAAAAAAAAAAAAAAAAA==",
+         "method": "2022-blake3-aes-128-gcm", "link": ""}
     d.update(kw)
+    return d
+
+def st(**kw):
+    """单落地状态；kw 里 split/rules/presets/split_target 是全局字段，其余进落地。"""
+    g = {k: kw.pop(k) for k in ("split", "rules", "presets", "split_target") if k in kw}
+    d = {"landings": [landing(**kw)], "split": False, "rules": ["netflix.com"],
+         "presets": [], "split_target": "1"}
+    d.update(g)
     return d
 
 SB0 = {"inbounds": [{"type": "hysteria2", "tag": "🇺🇸USA·hy2", "listen": "::", "listen_port": 443}],
@@ -53,7 +62,7 @@ XR0 = {"inbounds": [{"tag": "🇺🇸USA·trojan²", "listen": "::", "port": 844
 
 # ── 开关关（默认）：按入站，家宽入站全走 SOCKS5、其他核不动 ────────────────────
 s = st()
-sb = m._home_sb_cfg(SB0, s, True)
+sb = m._home_sb_cfg(SB0, s, "sb")
 chk(any(ib["tag"] == m.HOME_IN_TAG and ib["type"] == "shadowsocks"
         and ib["network"] == "tcp" for ib in sb["inbounds"]), "关：sb 家宽入站 ss/TCP only")
 chk(any(ob["tag"] == m.HOME_OUT_TAG and ob["type"] == "socks"
@@ -61,7 +70,7 @@ chk(any(ob["tag"] == m.HOME_OUT_TAG and ob["type"] == "socks"
         for ob in sb["outbounds"]), "关：sb socks 出站（UDP 关→tcp）")
 chk(sb["route"]["rules"] == [{"inbound": [m.HOME_IN_TAG], "outbound": m.HOME_OUT_TAG}],
     "关：sb 只有入站规则")
-chk(m._home_xr_cfg(XR0, s, False) is None, "关：非家宽核 xray 配置逐字节不变")
+chk(m._home_xr_cfg(XR0, s, "xray") is None, "关：非家宽核 xray 配置逐字节不变")
 chk(m._home_decide(s, m.HOME_IN_TAG, "example.com") == "home", "关：家宽入站→home")
 chk(m._home_decide(s, "other", "netflix.com") == "direct", "关：其他入站→direct（规则不生效）")
 chk(m._home_decide(s, m.HOME_IN_TAG, "example.com", network="udp") == "reject",
@@ -69,8 +78,8 @@ chk(m._home_decide(s, m.HOME_IN_TAG, "example.com", network="udp") == "reject",
 
 # ── 开关开：按目标域名，两核都注入；家宽入站也按规则 ───────────────────────────
 s2 = st(split=True, presets=["ai"])
-sb2 = m._home_sb_cfg(SB0, s2, True)
-xr2 = m._home_xr_cfg(XR0, s2, False)
+sb2 = m._home_sb_cfg(SB0, s2, "sb")
+xr2 = m._home_xr_cfg(XR0, s2, "xray")
 chk(sb2["route"]["rules"][0] == {"action": "sniff"}, "开：sb 先 sniff 拿目标域名")
 chk(any(r.get("outbound") == m.HOME_OUT_TAG and "netflix.com" in r.get("domain_suffix", [])
         and "openai.com" in r["domain_suffix"] for r in sb2["route"]["rules"]),
@@ -86,39 +95,40 @@ chk(any(r.get("outboundTag") == "block" and r.get("network") == "udp"
 chk(all(ib.get("sniffing", {}).get("routeOnly") for ib in xr2["inbounds"]),
     "开：xray 入站开 routeOnly sniffing")
 chk(m._home_decide(s2, "other", "www.netflix.com") == "home", "开：其他入站命中→home")
-chk(m._home_decide(s2, m.HOME_IN_TAG, "example.com") == "direct", "开：家宽入站未命中→direct")
+chk(m._home_decide(s2, m.HOME_IN_TAG, "example.com") == "home", "开：家宽入站永远走自己落地")
 chk(m._home_decide(s2, "other", "www.netflix.com", network="udp") == "reject",
     "开：命中 UDP 关→reject 不直出")
 s3 = st(split=True, udp=True, rules=["9.0.0.0/24"])
 chk(m._home_decide(s3, "other", "", "9.0.0.9", "udp") == "home", "开+UDP开：IP段命中 UDP→home")
-sb3 = m._home_sb_cfg(SB0, s3, True)
+sb3 = m._home_sb_cfg(SB0, s3, "sb")
 chk(any(r.get("ip_cidr") == ["9.0.0.0/24"] for r in sb3["route"]["rules"]), "IP 段规则进 sb")
 chk(not any(r.get("action") == "reject" for r in sb3["route"]["rules"]), "UDP 开：无拒绝规则")
 chk(any(ib["network"] == "tcp,udp" for ib in sb3["inbounds"] if ib["tag"] == m.HOME_IN_TAG),
     "UDP 开：入站 tcp,udp")
 
 # ── 幂等 / 删除清理 / 无落地机不变 ─────────────────────────────────────────────
-chk(m._home_sb_cfg(sb2, s2, True) is None, "幂等：重复 apply sb 不变")
-chk(m._home_xr_cfg(xr2, s2, False) is None, "幂等：重复 apply xray 不变")
-back = m._home_sb_cfg(sb2, None, False)
+chk(m._home_sb_cfg(sb2, s2, "sb") is None, "幂等：重复 apply sb 不变")
+chk(m._home_xr_cfg(xr2, s2, "xray") is None, "幂等：重复 apply xray 不变")
+back = m._home_sb_cfg(sb2, None, "sb")
 chk(json.dumps(back, sort_keys=True) == json.dumps(SB0, sort_keys=True),
     "删除：sb 配置回到原样（含 sniff 清理）")
-backx = m._home_xr_cfg(xr2, None, False)
+backx = m._home_xr_cfg(xr2, None, "xray")
 chk(json.dumps(backx, sort_keys=True) == json.dumps(XR0, sort_keys=True),
     "删除：xray 配置回到原样（含 sniffing 清理）")
-chk(m._home_sb_cfg(SB0, None, False) is None and m._home_xr_cfg(XR0, None, False) is None,
+chk(m._home_sb_cfg(SB0, None, "sb") is None and m._home_xr_cfg(XR0, None, "xray") is None,
     "无落地机：两核配置逐字节不变")
 # BT 规则在前、家宽在后
 json.dump({"enabled": True}, open(m.BT_STATE, "w"))
 sb_bt = dict(SB0, route={"rules": [{"action": "sniff"},
                                    {"protocol": ["bittorrent"], "action": "reject"}]})
-r = m._home_sb_cfg(sb_bt, s2, True)["route"]["rules"]
-chk(r[1].get("protocol") == ["bittorrent"] and r[2].get("network") == "udp",
-    "优先级：BT 拒绝在前、家宽规则在后")
+r = m._home_sb_cfg(sb_bt, s2, "sb")["route"]["rules"]
+chk(r[1].get("protocol") == ["bittorrent"] and r[2].get("inbound") == [m.HOME_IN_TAG]
+    and r[3].get("network") == "udp",
+    "优先级：BT 拒绝在前、家宽入站/分流规则在后")
 os.remove(m.BT_STATE)
 
 # ── 链接 / 三格式 / 凭据不外泄 ─────────────────────────────────────────────────
-link = m._home_link(st(name="我家宽带"))
+link = m._home_link(landing(name="我家宽带"))
 chk(link.startswith("ss://") and "s3cret-pw" not in link and "home.example" not in link,
     "链接只含入站参数、无落地机凭据/地址")
 ylines, nodes = m.parse_nodes([link])
@@ -127,8 +137,8 @@ chk(len(nodes) == 1 and 'type: "ss"' in ylines[0] and nodes[0][1]["type"] == "ss
     "自定义名+机器前缀进节点池")
 d = nodes[0][1]
 ob = m.mihomo_to_sb_outbound("ss", d)
-chk(ob and ob["type"] == "shadowsocks" and ob["method"] == "aes-256-gcm"
-    and "s3cret-pw" not in json.dumps(ob), "sing-box 订阅出站生成、无落地凭据")
+chk(ob and ob["type"] == "shadowsocks" and ob["method"] == "2022-blake3-aes-128-gcm"
+    and "s3cret-pw" not in json.dumps(ob), "sing-box 订阅出站 ss2022、无落地凭据")
 line = m.shadowrocket_line(d["name"], d)
 chk(line and "= ss,example.com,23456" in line and "s3cret-pw" not in line,
     "小火箭配置行生成、无落地凭据")
@@ -140,7 +150,8 @@ json.dump(XR0, open(f"{m.XRAY_DIR}/config.json", "w"))
 TAIL = "\n# 订阅链接:\nhttps://sub.example/sub.txt\n"
 open(m.NODE_FILE, "w").write("vless://" + "uuid" + "@" + "node.example:443#🇺🇸USA·reality-vision\n" + TAIL)
 s4 = st(name="家宽")
-ok, errs, lk = m._home_apply(s4)
+ok, errs, lks = m._home_apply(s4)
+lk = lks[0] if lks else ""
 chk(ok and lk.startswith("ss://"), "apply 成功返回家宽链接")
 chk(lk in m.read_saved_links(), "带 # 尾部：家宽链接进链接段、read_saved_links 读得到")
 chk(open(m.NODE_FILE).read().endswith(TAIL), "带 # 尾部：订阅链接尾部原样保留")
@@ -163,26 +174,26 @@ chk("s3cret-pw" not in lk and "u1" not in lk.split("@")[0].replace("ss://", ""),
 json.dump(SB0, open(f"{m.SB_DIR}/config.json", "w"))
 open(m.NODE_FILE, "w").write("vless://" + "uuid" + "@" + "node.example:443#🇺🇸USA·reality-vision\n" + TAIL)
 s5 = st(name="us🏠")                                   # 老状态：没有 in_sub 字段 = 开
-ok, errs, lk5 = m._home_apply(s5)
+ok, errs, lk5 = m._home_apply(s5); lk5 = lk5[0]
 chk(ok and lk5 in m.read_saved_links(), "老状态无 in_sub：默认加入配置")
 m._write_links_file(m.read_saved_links())
 chk(lk5 in open(m.LINKS_FILE).read(), "聚合 .links 含家宽 ss 链接")
 # 改名：新名进链接段、旧名清掉、尾部保留
-s5["name"] = "新家宽"
-ok, errs, lk5b = m._home_apply(s5)
+s5["landings"][0]["name"] = "新家宽"
+ok, errs, lk5b = m._home_apply(s5); lk5b = lk5b[0]
 chk(lk5b in m.read_saved_links() and lk5 not in open(m.NODE_FILE).read()
     and open(m.NODE_FILE).read().endswith(TAIL), "带 # 尾部改名：新链接进段、旧的清掉")
 # 关加入配置：链接出订阅/.links，核心入站/出站保留
-s5["in_sub"] = False
+s5["landings"][0]["in_sub"] = False
 ok, errs, lk5c = m._home_apply(s5)
-chk(ok and lk5c == "" and lk5b not in m.read_saved_links(), "加入配置关：链接出 read_saved_links")
+chk(ok and lk5c == [] and lk5b not in m.read_saved_links(), "加入配置关：链接出 read_saved_links")
 m._write_links_file(m.read_saved_links())
 chk(lk5b not in open(m.LINKS_FILE).read(), "加入配置关：.links 也没有家宽链接")
 sbcfg = json.load(open(f"{m.SB_DIR}/config.json"))
 chk(any(ib["tag"] == m.HOME_IN_TAG for ib in sbcfg["inbounds"])
     and any(ob["tag"] == m.HOME_OUT_TAG for ob in sbcfg["outbounds"]),
     "加入配置关：核心入站/出站照常保留")
-chk(m.home_reapply() == "", "加入配置关：home_reapply 返回空、不并进安装链接")
+chk(m.home_reapply() == [], "加入配置关：home_reapply 返回空、不并进安装链接")
 # 分流开 + 加入配置关：规则照常注入（流量仍按规则走家宽）
 s5["split"] = True
 ok, errs, _ = m._home_apply(s5)
@@ -192,8 +203,8 @@ chk(any(r.get("outbound") == m.HOME_OUT_TAG for r in sbcfg["route"]["rules"]),
 s5["split"] = False
 m._home_apply(s5)
 # 重新打开：链接回来
-s5["in_sub"] = True
-ok, errs, lk5d = m._home_apply(s5)
+s5["landings"][0]["in_sub"] = True
+ok, errs, lk5d = m._home_apply(s5); lk5d = lk5d[0]
 chk(lk5d in m.read_saved_links(), "加入配置重开：链接回订阅")
 # 错位自愈：模拟旧版把链接写到尾部之后
 lines = [l for l in open(m.NODE_FILE).read().splitlines() if l != lk5d]
@@ -207,6 +218,80 @@ chk(m._home_links_heal() is False, "自愈幂等：已正常不再动")
 ok, errs, _ = m._home_apply(None, old_st=s5)
 chk(ok and lk5d not in open(m.NODE_FILE).read()
     and open(m.NODE_FILE).read().endswith(TAIL), "带 # 尾部删除：链接清干净、尾部保留")
+
+
+# ── 多落地：逐个添加/删除、ss2022、老状态迁移 ──────────────────────────────────
+json.dump(SB0, open(f"{m.SB_DIR}/config.json", "w"))
+json.dump(XR0, open(f"{m.XRAY_DIR}/config.json", "w"))
+open(m.NODE_FILE, "w").write("vless://" + "uuid" + "@" + "node.example:443#🇺🇸USA·reality-vision\n" + TAIL)
+multi = {"landings": [landing(name="us🏠"),
+                      landing(id="2", server="jp.example", username="u2", password="pw2-secret",
+                              name="jp🏠", in_port=23457,
+                              in_password="BBBBBBBBBBBBBBBBBBBBBB==")],
+         "split": True, "rules": ["netflix.com"], "presets": [], "split_target": "2"}
+ok, errs, mlks = m._home_apply(multi)
+chk(ok and len(mlks) == 2 and all(l in m.read_saved_links() for l in mlks),
+    "多落地：两个家宽链接都进订阅")
+sbcfg = json.load(open(f"{m.SB_DIR}/config.json"))
+chk({ib["tag"] for ib in sbcfg["inbounds"]} >= {m.HOME_IN_TAG, m.HOME_IN_TAG + "-2"}
+    and all(ib.get("method") == "2022-blake3-aes-128-gcm"
+            for ib in sbcfg["inbounds"] if ib["tag"].startswith(m.HOME_IN_TAG)),
+    "多落地：两个 ss2022 入站")
+chk(any(r.get("outbound") == m.HOME_OUT_TAG + "-2" and "netflix.com" in r.get("domain_suffix", [])
+        for r in sbcfg["route"]["rules"]), "多落地：分流命中走指定出口（第二个）")
+chk(m._home_decide(multi, m.HOME_IN_TAG + "-2", "example.com") == "home",
+    "多落地：第二个家宽入站走自己落地")
+m._write_links_file(m.read_saved_links())
+chk(all(l in open(m.LINKS_FILE).read() and "pw2-secret" not in l for l in mlks),
+    "多落地：聚合 .links 带两条 ss 链接、无凭据")
+# 逐个删除第二个：第一个入站/节点/分流保留，分流出口回落第一个
+one = json.loads(json.dumps(multi)); one["landings"] = one["landings"][:1]
+ok, errs, olks = m._home_apply(one, old_st=multi)
+sbcfg = json.load(open(f"{m.SB_DIR}/config.json"))
+chk(ok and len(olks) == 1 and olks[0] in m.read_saved_links()
+    and mlks[1] not in open(m.NODE_FILE).read(),
+    "逐个删除：只撤被删落地的链接")
+chk(any(ib["tag"] == m.HOME_IN_TAG for ib in sbcfg["inbounds"])
+    and not any(ib["tag"] == m.HOME_IN_TAG + "-2" for ib in sbcfg["inbounds"])
+    and any(r.get("outbound") == m.HOME_OUT_TAG for r in sbcfg["route"]["rules"]),
+    "逐个删除：其余落地入站/分流保留，出口回落第一个")
+# ss2022 三格式
+ylines, nodes = m.parse_nodes([mlks[0]])
+chk(nodes[0][1]["cipher"] == "2022-blake3-aes-128-gcm"
+    and m.mihomo_to_sb_outbound("ss", nodes[0][1])["method"] == "2022-blake3-aes-128-gcm"
+    and "encrypt-method=2022-blake3-aes-128-gcm" in m.shadowrocket_line(nodes[0][1]["name"], nodes[0][1]),
+    "ss2022：mihomo/sing-box/小火箭三格式一致")
+chk(m._home_unique_name(multi, "us🏠") == "us🏠2" and m._home_unique_name(multi, "家宽") == "家宽",
+    "多落地：重名自动加序号")
+# 老单落地状态迁移：凭据/名字/开关不丢，入口换 ss2022 新密钥，端口不变
+legacy = {"server": "home.example", "port": 1080, "username": "u1", "password": "s3cret-pw",
+          "name": "us🏠", "split": True, "udp": False, "in_sub": True,
+          "rules": ["netflix.com"], "presets": ["ai"], "core": "sb", "in_port": 23456,
+          "in_password": "old-classic-pw", "method": "aes-256-gcm", "link": "ss://old"}
+json.dump(legacy, open(m.HOME_STATE, "w"))
+mig = m._home_load()
+ml = mig["landings"][0]
+chk(len(mig["landings"]) == 1 and ml["name"] == "us🏠" and ml["password"] == "s3cret-pw"
+    and ml["in_port"] == 23456 and mig["split"] is True and mig["rules"] == ["netflix.com"]
+    and mig["presets"] == ["ai"], "迁移：老单落地凭据/名字/开关/规则不丢")
+chk(ml["method"] == "2022-blake3-aes-128-gcm" and ml["in_password"] != "old-classic-pw"
+    and len(__import__("base64").b64decode(ml["in_password"])) == 16,
+    "迁移：入口换 ss2022 定长密钥")
+chk(m._home_load()["landings"][0]["in_password"] == ml["in_password"],
+    "迁移：新密钥落盘稳定、重复加载不换")
+chk(oct(os.stat(m.HOME_STATE).st_mode)[-3:] == "600", "迁移：状态文件仍 0600")
+# 自愈走迁移全流程：核心配置换 ss2022、链接进订阅
+json.dump(SB0, open(f"{m.SB_DIR}/config.json", "w"))
+json.dump(legacy, open(m.HOME_STATE, "w"))
+open(m.NODE_FILE, "w").write("vless://" + "uuid" + "@" + "node.example:443#🇺🇸USA·reality-vision\n" + TAIL)
+chk(m._home_links_heal() is True, "自愈：老状态迁移触发应用")
+sbcfg = json.load(open(f"{m.SB_DIR}/config.json"))
+chk(any(ib.get("method") == "2022-blake3-aes-128-gcm" for ib in sbcfg["inbounds"])
+    and any(l.startswith("ss://") for l in m.read_saved_links()),
+    "自愈：核心 ss2022 入站 + 家宽链接进订阅")
+chk(m._home_links_heal() is False, "自愈：迁移后幂等")
+ok, errs, _ = m._home_apply(None, old_st=m._home_load())
+chk(ok and not os.path.exists(m.HOME_STATE), "删最后一个：状态文件清理")
 
 # ── 解析/规范化 ────────────────────────────────────────────────────────────────
 p = m._home_parse_link("socks5://user:p%40ss" + "@" + "home.example:1080")
@@ -299,7 +384,7 @@ holder = []
 threading.Thread(target=socks_server, args=(holder,), daemon=True).start()
 while not holder: pass
 sport = holder[0]
-sim = st(server="127.0.0.1", port=sport)
+sim = landing(server="127.0.0.1", port=sport)
 body = m._home_http_via(sim, "example.com", 80, "/", False)
 chk(body == "1.2.3.4", "模拟：经 SOCKS5 拿到出口应答")
 chk(seen and seen[-1][0] == "127.0.0.1", "模拟：目标看到的来源是落地机一侧")
@@ -317,7 +402,7 @@ except PermissionError:
 holder2 = []
 threading.Thread(target=socks_server, args=(holder2, False), daemon=True).start()
 while not holder2: pass
-chk(m._home_udp_test(st(server="127.0.0.1", port=holder2[0])) is False,
+chk(m._home_udp_test(landing(server="127.0.0.1", port=holder2[0])) is False,
     "模拟：商家不支持 UDP 时如实报不通")
 try:
     m._socks5_connect("127.0.0.1", 1, "u1", "x", "example.com", 80, 3)
