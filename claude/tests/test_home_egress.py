@@ -133,8 +133,8 @@ chk(link.startswith("ss://") and "s3cret-pw" not in link and "home.example" not 
     "链接只含入站参数、无落地机凭据/地址")
 ylines, nodes = m.parse_nodes([link])
 chk(len(nodes) == 1 and 'type: "ss"' in ylines[0] and nodes[0][1]["type"] == "ss"
-    and "我家宽带" in nodes[0][1]["name"] and "🇺🇸USA" in nodes[0][1]["name"],
-    "自定义名+机器前缀进节点池")
+    and nodes[0][1]["name"] == "我家宽带",
+    "节点名只用落地名、不加中转机前缀（前缀带国旗会被地区自动选择组扫进去）")
 d = nodes[0][1]
 ob = m.mihomo_to_sb_outbound("ss", d)
 chk(ob and ob["type"] == "shadowsocks" and ob["method"] == "2022-blake3-aes-128-gcm"
@@ -539,6 +539,78 @@ doc09 = open(os.path.join(ROOT, "docs", "09-home-egress.md"), encoding="utf-8").
 chk("9 → 3 → 1" in doc09 and "9 → 3 → 2" in doc09 and "9 → 3 → 3" in doc09
     and "`9 → 4`" in doc09 and "9 → 5" not in doc09 and "加入配置" in doc09,
     "docs/09 菜单编号同步：分流 9→3 子菜单、写入订阅 9→4")
+
+
+# ── 节点名无中转前缀 / 存量带前缀自愈 / 自动选择组排除 / 聚合重名 ──────────────
+# 存量：NODE_FILE 里是旧版带前缀链接、状态 link 记的也是旧链接 → 自愈换新名、不留双份
+json.dump(SB0, open(f"{m.SB_DIR}/config.json", "w"))
+old_landing = landing(name="us🏠")
+old_link = m._home_link(old_landing).replace("us", "%F0%9F%87%BA%F0%9F%87%B82%C2%B7us", 1)
+old_st = {"landings": [dict(old_landing, link=old_link)], "split": False,
+          "rules": [], "presets": [], "split_target": "1"}
+json.dump(old_st, open(m.HOME_STATE, "w"))
+open(m.NODE_FILE, "w").write(
+    "vless://" + "uuid" + "@" + "node.example:443#🇺🇸USA·reality-vision\n"
+    + old_link + "\n" + TAIL)
+chk(m._home_links_heal() is True, "自愈：带中转前缀的旧家宽链接被替换")
+saved = m.read_saved_links()
+chk(old_link not in open(m.NODE_FILE).read()
+    and sum(1 for l in saved if l.startswith("ss://")) == 1
+    and m._link_name([l for l in saved if l.startswith("ss://")][0]) == "us🏠",
+    "自愈后只有一条无前缀家宽链接、尾部保留")
+chk(open(m.NODE_FILE).read().endswith(TAIL), "自愈改名：订阅链接尾部原样保留")
+chk(m._home_links_heal() is False, "自愈改名幂等")
+m._home_apply(None, old_st=m._home_load())
+
+# 自动选择组排除：名字带地区词的家宽也不进国家组/其他/全部自动选择，手动 select 保留
+jp_home = ("ss", {"name": "日本家宽", "type": "ss", "cipher": "2022-blake3-aes-128-gcm",
+                  "server": "example.com", "port": 23456, "password": "AAAAAAAAAAAAAAAAAAAAAA=="})
+pool = [("vless", {"name": "🇯🇵JP·reality-vision", "type": "vless"}),
+        ("vless", {"name": "🇯🇵JP·hy2", "type": "vless"}),
+        ("vless", {"name": "🇺🇸USA·reality-vision", "type": "vless"}),
+        ("vless", {"name": "🇺🇸USA·hy2", "type": "vless"}), jp_home]
+names_pool = m._node_names(pool)
+home_nm = m._home_names(pool)
+chk(home_nm == {"日本家宽"}, "家宽节点按 ss2022 识别（不靠名字）")
+present = m.detect_countries(names_pool, home_nm)
+chk(all("日本家宽" not in mem for _, _, mem in present)
+    and any(g == "🇯🇵日本自动选择" for g, _, _ in present),
+    "国家检测：家宽不进日本组、也不凑阈值")
+chk("日本家宽" not in m.other_members(names_pool, present, home_nm),
+    "漏网组（其他自动选择）不收家宽")
+sb_objs, _ = m._sb_country_groups(names_pool, (), home_nm)
+chk(all("日本家宽" not in o["outbounds"] for o in sb_objs),
+    "sing-box 国家/其他 urltest 组不含家宽")
+mh_groups, _ = m._mihomo_country(names_pool, (), home_nm)
+chk("exclude-filter" in mh_groups and "日本家宽" in mh_groups,
+    "mihomo 国家组带 exclude-filter 精确排家宽")
+tpl_mh = open(os.path.join(ROOT, "sub-template.yaml"), encoding="utf-8").read()
+iso = m._mihomo_cn_isolate(tpl_mh, names_pool, home_nm)
+all_auto = [l for l in iso.splitlines() if "全部自动选择" in l and "url-test" in l or "URLTEST_COMMON" in l and "全部自动选择" in l]
+chk(any("日本家宽" in l for l in iso.splitlines() if "全部自动选择" in l),
+    "mihomo 全部自动选择（url-test）排除家宽")
+chk(not any("日本家宽" in l for l in iso.splitlines() if "OpenAI" in l),
+    "mihomo select 服务组保留手动选家宽（不加排除）")
+sr_groups, _ = m._sr_country_groups(names_pool, (), regex=False, exclude=home_nm)
+chk("日本家宽" not in sr_groups, "小火箭国家/其他组显式成员不含家宽")
+sr_groups_rx, _ = m._sr_country_groups(names_pool, (), regex=True, exclude=home_nm)
+chk("日本家宽" in sr_groups_rx and "(?!" in sr_groups_rx,
+    "小火箭 regex 模式国家组负向前瞻排家宽")
+tpl_sr = open(os.path.join(ROOT, "shadowrocket-template.conf"), encoding="utf-8").read()
+sr_iso = m._sr_cn_isolate(tpl_sr, names_pool, regex=False, exclude=home_nm)
+chk(any(l.startswith("♻️全部自动选择") and "日本家宽" not in l and "🇯🇵JP·hy2" in l
+        for l in sr_iso.splitlines()),
+    "小火箭全部自动选择显式成员不含家宽")
+chk(any(l.startswith("🧠OpenAI") and "policy-regex-filter=.*" in l for l in sr_iso.splitlines()),
+    "小火箭 select 服务组保留 .* 手动选家宽")
+
+# 聚合重名：两台同名落地聚合后自动加 ¹² 区分（_dedup_names 现有机制）
+l1 = m._home_link(landing(name="us🏠"), host="a.example")
+l2 = m._home_link(landing(name="us🏠", in_port=23457), host="b.example")
+agg = m.aggregated_links([l1, l2])
+agg_names = [m._link_name(u) for u in agg]
+chk(set(agg_names) == {"¹us🏠", "²us🏠"},
+    f"聚合两台同名落地：自动加上标区分 {agg_names}")
 
 print()
 if fails:

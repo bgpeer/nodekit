@@ -5158,9 +5158,21 @@ COUNTRY_GROUPS = [(g, _cc(p)) for g, p in COUNTRY_GROUPS]    # 统一放宽右�
 def _norm_us_flag(s):
     return (s or "").replace("\U0001F1FA\U0001F1F2", "\U0001F1FA\U0001F1F8")   # 🇺🇲→🇺🇸
 
-def detect_countries(names):
-    """names: 节点名列表。返回 [(组名, 正则, [命中节点名])]，仅含命中数≥阈值的国家（按表序）。"""
-    norm = [_norm_us_flag(n) for n in names]
+def _is_home_node(d):
+    """订阅节点池里是不是家宽落地节点：本脚本只有家宽入口是 ss2022
+       （ss2022 协议本身已从协议选择移除），按 type+cipher 认，不靠名字——
+       聚合主机看不到成员机的落地状态，名字又是用户自起的。外部聚合进来的
+       ss2022 节点会被一并当家宽：只影响自动选择组（不进），手动选照常。"""
+    return d.get("type") == "ss" and str(d.get("cipher", "")).startswith("2022-")
+
+def _home_names(nodes):
+    return {d.get("name", "") or k for k, d in nodes if _is_home_node(d)}
+
+def detect_countries(names, exclude=()):
+    """names: 节点名列表。返回 [(组名, 正则, [命中节点名])]，仅含命中数≥阈值的国家（按表序）。
+       exclude 里的节点（家宽落地）不算成员、也不凑阈值：名字带地区词也不能被扫进地区组。"""
+    ex = set(exclude)
+    norm = [_norm_us_flag(n) for n in names if n not in ex]
     out = []
     for gname, pat in COUNTRY_GROUPS:
         rx = re.compile(pat)
@@ -5169,9 +5181,11 @@ def detect_countries(names):
             out.append((gname, pat, members))
     return out
 
-def other_members(names, present):
-    """不属于任何已建国家组、也不是中国节点的漏网节点名（present 为 detect_countries 的返回）。"""
-    norm = [_norm_us_flag(n) for n in names]
+def other_members(names, present, exclude=()):
+    """不属于任何已建国家组、也不是中国节点的漏网节点名（present 为 detect_countries 的返回）。
+       exclude（家宽落地）不进漏网组——它也是 url-test 自动选择。"""
+    ex = set(exclude)
+    norm = [_norm_us_flag(n) for n in names if n not in ex]
     rxs = [re.compile(p) for _, p, _ in present]
     return [n for n in norm if not any(rx.search(n) for rx in rxs) and not is_cn_node(n)]
 
@@ -5212,15 +5226,16 @@ def cn_split(names):
     cn = [n for n in names if is_cn_node(n)]
     return cn, bool(cn) and len(cn) < len([n for n in names if n])
 
-def _sb_country_groups(tags, existing=()):
+def _sb_country_groups(tags, existing=(), exclude=()):
     """sing-box 国家自动选择组：无 filter，按正则算好每国成员显式列入 urltest。
        返回 (国家组对象列表, 组名列表)。tag 用原始名（保留 🇺🇲 等，匹配用归一名）。
 
        existing：模板 outbounds 里已有的 tag。**同名的不再生成**，让模板里那个说了算——
        sing-box 遇到重复 tag 是硬失败(FATAL: duplicate outbound/endpoint tag)，整份配置
        解析不了。与 mihomo 侧同一套取舍：同名接管、不同名并存。"""
-    present = detect_countries(tags)
+    present = detect_countries(tags, exclude)
     cn, _ = cn_split(tags)
+    ex = set(exclude)
     existing = set(existing)
     objs, names = [], []
     mk = lambda tag, members, url="https://www.gstatic.com/generate_204": {
@@ -5232,13 +5247,14 @@ def _sb_country_groups(tags, existing=()):
         return objs, []
     for gname, pat, _ in present:
         rx = re.compile(pat)
-        members = [t for t in tags if rx.search(_norm_us_flag(t))]
+        members = [t for t in tags if t not in ex and rx.search(_norm_us_flag(t))]
         if gname not in existing:
             objs.append(mk(gname, members))
         names.append(gname)                              # 名字照样展开（指向模板里的同名出站）
     if OTHER_GROUP:
         rxs = [re.compile(p) for _, p, _ in present]
-        omembers = [t for t in tags if not any(r.search(_norm_us_flag(t)) for r in rxs)
+        omembers = [t for t in tags if t not in ex
+                    and not any(r.search(_norm_us_flag(t)) for r in rxs)
                     and not is_cn_node(t)]
         if omembers:
             if OTHER_GROUP not in existing:
@@ -5329,7 +5345,8 @@ def build_singbox_sub(nodes, tpl_url):
     # 模板里已有的 tag（含手写的策略组和静态节点）：同名的国家组不再生成，避免 duplicate tag
     existing_tags = {o["tag"] for o in cfg.get("outbounds", [])
                      if isinstance(o, dict) and o.get("tag")}
-    country_objs, country_names = _sb_country_groups(tags, existing_tags)
+    home_tags = _home_names(nodes)          # 家宽落地：不进任何 urltest 自动选择组，手动 selector 照常可选
+    country_objs, country_names = _sb_country_groups(tags, existing_tags, home_tags)
     # 已知 tag 全集：模板自己定义的（含 DIRECT、策略组、静态节点）+ 注入的节点 + 自动建的国家组。
     # 用来分辨「字面 tag 名」和「裸正则」——两者都是普通字符串，没有语法上的区别，
     # 只能靠"是不是已经存在这么一个出站"来判。
@@ -5337,7 +5354,7 @@ def build_singbox_sub(nodes, tpl_url):
     cn_tags, cn_drop = cn_split(tags)
     cn_set = set(cn_tags)
 
-    def expand_list(lst, owner=""):
+    def expand_list(lst, owner="", owner_type=""):
         """展开策略组成员。三种写法可拆解组合（前缀管建不建国家组，冒号后的正则管带不带节点）：
 
              _NAM_        只列国家组名，不带节点
@@ -5354,6 +5371,8 @@ def build_singbox_sub(nodes, tpl_url):
            owner 是这个组自己的 tag：出国用途的组（不在 CN_KEEP 里）正则展开时剔除中国节点。
            正则本来命中了、只是全被剔掉的，算"命中了零个"，不当字面量保留。"""
         drop = cn_set if (cn_drop and owner not in CN_KEEP) else set()
+        if owner_type == "urltest":         # 全部自动选择这类测速组不拿家宽当出口
+            drop = drop | home_tags
         pick = lambda rx: [t for t in tags if re.search(rx, t) and t not in drop]
         out = []
         for x in lst:
@@ -5385,7 +5404,7 @@ def build_singbox_sub(nodes, tpl_url):
         elif x == A_GROUPS:
             new_ob += country_objs                                   # 分组锚点 → 国家 urltest 组
         elif isinstance(x, dict) and isinstance(x.get("outbounds"), list):
-            x["outbounds"] = expand_list(x["outbounds"], x.get("tag", ""))
+            x["outbounds"] = expand_list(x["outbounds"], x.get("tag", ""), x.get("type", ""))
             if cn_tags and x.get("tag") == DIRECT_GROUP:
                 x["outbounds"] = _cn_into_direct(x["outbounds"], cn_tags)
             new_ob.append(x)
@@ -5514,7 +5533,7 @@ def _sr_other_rx(pats):
     """漏网节点（🎲其他自动选择）：不属于任何已建国家组，也不是中国节点。"""
     return f"^(?!.*(?:{'|'.join(pats)}))(?:(?!.*(?:{CN_PAT})).*|.*(?:{OTHER_CC_PAT}))"
 
-def _sr_country_groups(names_list, existing=(), regex=False):
+def _sr_country_groups(names_list, existing=(), regex=False, exclude=()):
     """shadowrocket 国家自动选择组：显式列成员（不依赖 shadowrocket 正则引擎，稳）。
        regex=True（节点走订阅、不在配置里）：改成 policy-regex-filter 按名字收，正则见上。
        返回 (组定义行文本, 拼进服务组的组名片段[前导逗号, 裸名])。
@@ -5523,8 +5542,10 @@ def _sr_country_groups(names_list, existing=(), regex=False):
        与 mihomo / sing-box 侧同一套取舍：同名接管、不同名并存。（mihomo 和 sing-box 的
        重名硬失败已实测确认；小火箭是 iOS 客户端没法在这里跑，但同段里出现两条同名定义
        本身就是歧义的，一并防住。）"""
-    present = detect_countries(names_list)
+    present = detect_countries(names_list, exclude)
     cn, _ = cn_split(names_list)
+    ex = set(exclude)
+    not_home = ("^(?!(?:" + cn_exact_re(sorted(ex))[4:-2] + ")$)" if ex else "")  # regex 模式按名字精确排家宽
     U = "url=http://www.gstatic.com/generate_204,interval=120,tolerance=30,timeout=5"
     existing = set(existing)
     lines, gnames = [], []
@@ -5535,17 +5556,18 @@ def _sr_country_groups(names_list, existing=(), regex=False):
         return "\n".join(lines), ""
     for gname, pat, _ in present:
         rx = re.compile(pat)
-        members = [t for t in names_list if rx.search(_norm_us_flag(t))]
+        members = [t for t in names_list if t not in ex and rx.search(_norm_us_flag(t))]
         if gname not in existing:
-            lines.append(f"{gname} = url-test,{('policy-regex-filter=' + pat) if regex else ','.join(members)},{U}")
+            lines.append(f"{gname} = url-test,{('policy-regex-filter=' + not_home + pat) if regex else ','.join(members)},{U}")
         gnames.append(gname)                             # 名字照样展开（指向模板里的同名组）
     if OTHER_GROUP:
         rxs = [re.compile(p) for _, p, _ in present]
-        omembers = [t for t in names_list if not any(r.search(_norm_us_flag(t)) for r in rxs)
+        omembers = [t for t in names_list if t not in ex
+                    and not any(r.search(_norm_us_flag(t)) for r in rxs)
                     and not is_cn_node(t)]
         if omembers:
             if OTHER_GROUP not in existing:
-                mem = ("policy-regex-filter=" + _sr_other_rx([p for _, p, _ in present])) if regex else ",".join(omembers)
+                mem = ("policy-regex-filter=" + not_home + _sr_other_rx([p for _, p, _ in present])) if regex else ",".join(omembers)
                 lines.append(f"{OTHER_GROUP} = url-test,{mem},{U}")
             gnames.append(OTHER_GROUP)
     return "\n".join(lines), "".join(f",{g}" for g in gnames)
@@ -5578,7 +5600,7 @@ def _sr_fill_names(tpl, frag):
         return _SR_NAMES_RE.sub(rep, line)
     return re.sub(r"(?m)^.*" + A_NAMES + r".*$", lambda m: one(m.group(0)), tpl)
 
-def _sr_cn_isolate(tpl, names, regex=False):
+def _sr_cn_isolate(tpl, names, regex=False, exclude=()):
     """小火箭的中国节点隔离（见 CN_PAT 那段）。没有中国节点时原样返回。
 
        🎯直连：DIRECT 后面插 🇨🇳中国自动选择，中国单节点插在第一个 key=value 参数前。
@@ -5587,7 +5609,8 @@ def _sr_cn_isolate(tpl, names, regex=False):
        ——跟国家组的"显式列成员"同一个思路。只动 `.*` 这一种写法：别的正则是模板作者
        自己圈的范围，不替他改。全是中国节点时不剔除（cn_split）。"""
     cn, drop = cn_split(names)
-    if not cn:
+    ex = set(exclude)
+    if not cn and not ex:
         return tpl
     keep = [n for n in names if n and n not in cn]
     m = re.search(r"(?ms)^\[Proxy Group\][ \t]*\n(.*?)(?=^\[|\Z)", tpl)
@@ -5607,13 +5630,20 @@ def _sr_cn_isolate(tpl, names, regex=False):
             if not regex:                                # 节点走订阅时单个中国节点不在配置里：只挂 🇨🇳中国自动选择
                 pol += [n for n in cn if n not in pol]
             items = items[:1] + pol + items[first_kv:]
-        elif drop and gname not in CN_KEEP and "policy-regex-filter=.*" in items and regex:
-            items = [("policy-regex-filter=" + _SR_NOT_CN) if it == "policy-regex-filter=.*" else it for it in items]
-        elif drop and gname not in CN_KEEP and "policy-regex-filter=.*" in items:
-            items = [it for it in items if it != "policy-regex-filter=.*"]
-            first_kv = next((i for i, it in enumerate(items) if "=" in it), len(items))
-            have = set(items[1:first_kv])
-            items = items[:first_kv] + [n for n in keep if n not in have] + items[first_kv:]
+        elif "policy-regex-filter=.*" in items and ((drop and gname not in CN_KEEP)
+                                                     or (ex and items[0] == "url-test")):
+            # 中国节点照旧从出国组剔；家宽只从 url-test 自动选择组剔（全部自动选择等），
+            # select 服务组保留——手动选家宽走 AI/流媒体是正经用法。
+            banned = (set(cn) if drop and gname not in CN_KEEP else set()) | \
+                     (ex if items[0] == "url-test" else set())
+            if regex:
+                rx = "^(?!(?:" + cn_exact_re(sorted(banned))[4:-2] + ")$).*"
+                items = [("policy-regex-filter=" + rx) if it == "policy-regex-filter=.*" else it for it in items]
+            else:
+                items = [it for it in items if it != "policy-regex-filter=.*"]
+                first_kv = next((i for i, it in enumerate(items) if "=" in it), len(items))
+                have = set(items[1:first_kv])
+                items = items[:first_kv] + [n for n in keep if n not in have and n not in banned] + items[first_kv:]
         else:
             return line
         return f"{gname} = {','.join(items)}"
@@ -5760,12 +5790,14 @@ def build_shadowrocket_sub(nodes, tpl_url):
     # 国家检测/成员池 = 注入节点 + 用户手写进模板 [Proxy] 段的静态节点（"名 = 协议,..." 行）
     static = _sr_static_names(tpl)
     # 模板 [Proxy Group] 段里已有的组名：同名的国家组不再生成，避免同段两条同名定义
-    groups_txt, names_frag = _sr_country_groups(names_list + static, _sr_group_names(tpl), regex=sub)
+    home_names = _home_names(nodes)
+    groups_txt, names_frag = _sr_country_groups(names_list + static, _sr_group_names(tpl), regex=sub,
+                                                exclude=home_names)
     out = tpl
     out = _fill_block(out, A_NODES, "\n".join(lines))           # 块锚点整行替换，缩进容错（节点走订阅时是空的）
     out = _fill_block(out, A_GROUPS, groups_txt)
     out = _sr_fill_names(out, names_frag)                       # 行内锚点（按行去重）
-    out = _sr_cn_isolate(out, names_list + static, regex=sub)
+    out = _sr_cn_isolate(out, names_list + static, regex=sub, exclude=home_names)
     out = _sr_tailscale_rule(out)   # 有存的 auth key：[Rule] 里加 100.64.0.0/10 → TAILSCALE；没有：不动
     open(SR_FILE, "w").write(out)
     if sub:
@@ -5798,7 +5830,7 @@ def tpl_group_names(tpl):
             out.add(n)
     return out
 
-def _mihomo_country(names, existing=()):
+def _mihomo_country(names, existing=(), exclude=()):
     """mihomo 国家自动选择组：返回 (组定义 yaml 行, 拼进🌍全球加速的组名片段)。无国家则空串。
        用 filter+include-all，客户端按正则自动收拢；filter 用单引号 YAML 串避免 \\b 被转义。
 
@@ -5807,8 +5839,9 @@ def _mihomo_country(names, existing=()):
        名字不同则照常生成，两个组并存互不干扰（想在模板里自定义样式就用同名覆盖，
        想额外多一个组就换个名字）。被跳过的组名仍拼进 🌍全球加速——那个引用会指向模板里
        的同名组，效果不变；即便你自己也把它写进了某个 proxies 列表，重复引用 mihomo 是允许的。"""
-    present = detect_countries(names)
+    present = detect_countries(names, exclude)
     cn, _ = cn_split(names)
+    home_ex = f", exclude-filter: '{cn_exact_re(sorted(exclude))}'" if exclude else ""  # 家宽不进地区组
     # hidden: true 让国家组不占面板卡片位（仍可在🌍全球加速里选到）；显式写在组上，
     # 覆盖 <<: *COUNTRY_COMMON，自定义模板不改锚点也生效。
     existing = set(existing)
@@ -5822,12 +5855,13 @@ def _mihomo_country(names, existing=()):
         return "\n".join(lines), ""
     for gname, pat, _ in present:
         if gname not in existing:
-            lines.append(f"  - {{name: \"{gname}\", <<: *COUNTRY_COMMON, filter: '{pat}', hidden: true}}")
+            lines.append(f"  - {{name: \"{gname}\", <<: *COUNTRY_COMMON, filter: '{pat}'{home_ex}, hidden: true}}")
         gnames.append(gname)
-    if OTHER_GROUP and other_members(names, present):          # 有漏网节点才建"其他自动选择"
+    if OTHER_GROUP and other_members(names, present, exclude):  # 有漏网节点才建"其他自动选择"
         if OTHER_GROUP not in existing:
             # 中国节点也排掉（服务器这边 other_members 已经不算它们），按名字精确排（见 cn_exact_re）
-            allpat = "|".join([p for _, p, _ in present] + ([cn_exact_re(cn)] if cn else []))
+            allpat = "|".join([p for _, p, _ in present] + ([cn_exact_re(cn)] if cn else [])
+                              + ([cn_exact_re(sorted(exclude))] if exclude else []))
             lines.append(f"  - {{name: \"{OTHER_GROUP}\", <<: *COUNTRY_COMMON, exclude-filter: '{allpat}', hidden: true}}")
         gnames.append(OTHER_GROUP)
     return "\n".join(lines), "".join(f', "{g}"' for g in gnames)
@@ -5855,7 +5889,15 @@ def _mh_scalar(line, key):
 def _mh_sq(v):
     return "'" + v.replace("'", "''") + "'"
 
-def _mihomo_cn_isolate(tpl, names):
+def _mh_is_urltest(line, merged):
+    """mihomo 组是不是 url-test（自己写 type 或经 <<: *锚点继承）。"""
+    for src in [line] + list(merged):
+        t = _mh_scalar(src, "type")
+        if t:
+            return t[2].strip() == "url-test"
+    return False
+
+def _mihomo_cn_isolate(tpl, names, exclude=()):
     """mihomo 的中国节点隔离（见 CN_PAT 那段）。没有中国节点时原样返回。
 
        🎯直连：proxies 里 DIRECT 后面插 🇨🇳中国自动选择；组本身没有 include-all 的，补上
@@ -5868,7 +5910,8 @@ def _mihomo_cn_isolate(tpl, names):
        只处理单行 `- {...}` 写法（作者模板和国家组都是这样）。多行块写法的组不认识，
        原样保留、打一行提示——漏掉隔离不会让配置坏掉，只是回到改动前的行为。"""
     cn, drop = cn_split(names)
-    if not cn:
+    home = sorted(exclude)
+    if not cn and not home:
         return tpl
     m = re.search(r"(?m)^proxy-groups:[ \t]*$", tpl)
     if not m:
@@ -5903,14 +5946,20 @@ def _mihomo_cn_isolate(tpl, names):
                 line = (line[:cut].rstrip() + f", include-all: true, filter: {_mh_sq(CN_PAT)}, "
                         f"exclude-filter: {_mh_sq(OTHER_CC_PAT)}" + line[cut:])
             lines[i] = line
-        elif drop and has_ia and gname not in CN_KEEP:
+        elif has_ia and ((drop and gname not in CN_KEEP)
+                         or (home and _mh_is_urltest(line, merged))):
+            # 中国节点从出国组剔；家宽只从 url-test 自动选择组剔（全部自动选择等），
+            # select 服务组保留手动选家宽。名单精确匹配合并进 exclude-filter。
+            pats = ([exact] if drop and gname not in CN_KEEP else []) + \
+                   ([cn_exact_re(home)] if home and _mh_is_urltest(line, merged) else [])
+            exact2 = "|".join(f"(?:{x})" for x in pats)
             own = _mh_scalar(line, "exclude-filter")
             if own:
                 a, b, v = own
-                lines[i] = line[:a] + _mh_sq(f"(?:{v})|(?:{exact})") + line[b:]
+                lines[i] = line[:a] + _mh_sq(f"(?:{v})|{exact2}") + line[b:]
             else:
                 inh = next((x for x in (_mh_scalar(b, "exclude-filter") for b in merged) if x), None)
-                v = f"(?:{inh[2]})|(?:{exact})" if inh else exact
+                v = f"(?:{inh[2]})|{exact2}" if inh else exact2
                 lines[i] = line[:cut].rstrip() + f", exclude-filter: {_mh_sq(v)}" + line[cut:]
     if skipped:
         print(f"  ⓘ mihomo 模板里这些组不是单行写法，没做中国节点隔离：{'、'.join(skipped)}")
@@ -6876,8 +6925,9 @@ def gen_mihomo(ylines, nodes, tpl_url):
     # 国家检测要看"全部节点"：注入的订阅节点 + 用户手写进模板的静态节点。
     # 静态节点名取 proxy-groups 段之前的 name:（策略组名在 proxy-groups 里，且不含国旗，不会误检）。
     static = re.findall(r'name:\s*"([^"]*)"', tpl.split("proxy-groups:")[0])
+    home_names = _home_names(nodes)          # 家宽落地：不进地区/全部等 url-test 自动选择组
     groups_yaml, names_frag = _mihomo_country(_node_names(nodes) + static,
-                                              tpl_group_names(tpl))   # 模板里已手写的同名组不再自动生成
+                                              tpl_group_names(tpl), home_names)
     # 块锚点(独占一行)整行替换，缩进容错：_NOD_ 建节点 / _GRP_ 建国家组
     key = _tailscale_key()
     if key:
@@ -6885,7 +6935,7 @@ def gen_mihomo(ylines, nodes, tpl_url):
     tpl = _fill_block(tpl, A_NODES, "\n".join(ylines))
     tpl = _fill_block(tpl, A_GROUPS, groups_yaml)
     tpl = _mihomo_fill_names(tpl, names_frag)                  # 行内锚点：填国家组名
-    tpl = _mihomo_cn_isolate(tpl, _node_names(nodes) + static)  # 中国节点：进 🎯直连、出国组剔除
+    tpl = _mihomo_cn_isolate(tpl, _node_names(nodes) + static, home_names)  # 中国节点隔离 + 家宽出自动选择组
     tpl = _mihomo_direct_ip(tpl, _direct_targets(nodes))       # 各 VPS IP 直连（防管理时 SSH 走代理）
     tpl = _mihomo_direct_dns(tpl, _direct_targets(nodes))      # 自己的域名直连时用国内 DoH 解析（别走 system）
     tpl = _mihomo_selfdns(tpl, _selfdns_doh())                 # 开关开启：把本机自建 DoH 加进 DNS（带兜底）
@@ -11929,13 +11979,16 @@ def _home_clean_name(s):
     s = re.sub(r"[·#\s]+", " ", (s or "").strip()).strip()
     return s[:24] or "家宽"
 
-def _home_link(landing, host=None, prefix=None):
-    """家宽节点 ss:// 链接（只含入站参数，落地机凭据不在里面）。"""
+def _home_link(landing, host=None):
+    """家宽节点 ss:// 链接（只含入站参数，落地机凭据不在里面）。
+
+       节点名只用落地机设置的名称、不加中转机国旗/机器名前缀（仓库主人 2027-01-01）：
+       前缀带日本国旗会被地区自动选择组按名字扫进去，自动测速可能选中家宽走流量，
+       出口地区也跟名字对不上。存量带前缀的旧链接由 _home_sync_links 按状态 link/
+       入站端口识别替换，不留双份。"""
     if host is None:
         host = G.get("host") or _installed_state()[0].get("host") or public_ip()
-    if prefix is None:
-        prefix = G.get("prefix") or _installed_state()[0].get("prefix", "")
-    name = _tag(prefix, landing.get("name") or "家宽")
+    name = landing.get("name") or "家宽"
     h = f"[{host}]" if ":" in str(host) and not str(host).startswith("[") else host
     return (f"ss://{ss_userinfo(landing.get('method', HOME_METHOD), landing['in_password'])}"
             f"@{h}:{landing['in_port']}#{urllib.parse.quote(name)}")
