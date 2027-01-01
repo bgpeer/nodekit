@@ -389,5 +389,9 @@
   分流命中 UDP reject/block，绝不直出；落地机挂不回退。
 - 状态 `home-egress.json` 0600（凭据/规则/入站端口密码）；重装钩子 `home_reapply()` 在 bt_reapply 后；
   增删协议按 tag 保留家宽入站；删除/卸载清状态文件（已进 _NODE_OWNED/_PRIV_FILES）。
-- 本地模拟：claude/tests/test_home_egress.py 起假 SOCKS5 服务端测认证/转发/错密码/UDP；
-  真机待仓库主人买家宽后验证（出口 IP、UDP、长连接）。
+- 本地模拟：claude/tests/test_home_egress.py 起假 SOCKS5 服务端测认证/转发/错密码/UDP。
+- 2027-01-01 真机（Proxy-Seller ISP 一周）：出口纽约通、UDP 不支持；发现家宽链接被
+  `_home_sync_link` append 到 NODE_FILE 的 `# 订阅链接:` 尾部之后、订阅读不到（测试夹具
+  缺尾部假绿）。已改走 `_node_file_parts()` 只进链接段 + 尾部误置链接清理 +
+  `_home_links_heal` 自愈（cfg-auto/主菜单/菜单 9），并按 CDN 模式加 `in_sub`「加入配置」
+  开关（菜单 9 → 6，默认开，关时核心/分流保留、home_reapply 返回空）。
