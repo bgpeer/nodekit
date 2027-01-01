@@ -674,6 +674,202 @@ chk(ok and [m._link_name(u) for u in olks2] == ["SOCKS5"]
     "逐个删除后：剩余落地回到本名 SOCKS5")
 m._home_apply(None, old_st=m._home_load())
 
+# ── 分流规则三类：域名/IP、geosite、geoip（2027-01-01 仓库主人规格）────────────
+chk(m._home_norm_geo("geosite", "claude") == ("anthropic", "claude 对应 anthropic 类别"),
+    "geo 类别别名：claude→anthropic（rules 仓库无 claude 类别）")
+chk(m._home_norm_geo("geosite", "geosite:OpenAI") == ("openai", "")
+    and m._home_norm_geo("geoip", "US") == ("us", "")
+    and m._home_norm_geo("geosite", "category-ai-!cn") == ("category-ai-!cn", ""),
+    "geo 类别规范化：去前缀/小写/带 ! 的类别")
+chk(m._home_norm_geo("geosite", "bad name!") == (None, "")
+    and m._home_norm_geo("geoip", "") == (None, ""), "geo 类别名不合法拒绝")
+chk(m._home_parse_batch("openai, claude，netflix.com;us  openai")
+    == ["openai", "claude", "netflix.com", "us"], "批量输入：逗号/中文逗号/分号/空格分隔去重")
+chk(m._home_rule_split(["netflix.com", "9.0.0.0/24", "geosite:openai", "geoip:us"])
+    == (["netflix.com"], ["9.0.0.0/24"], ["openai"], ["us"]), "规则四分组")
+
+geo_st = st(split=True, rules=["netflix.com", "geosite:openai", "geosite:anthropic", "geoip:us"])
+sb_geo = m._home_sb_cfg(SB0, geo_st, "sb")
+rsets = {r["tag"]: r for r in sb_geo["route"].get("rule_set", [])}
+chk(set(rsets) == {"home-geo-geosite-openai", "home-geo-geosite-anthropic", "home-geo-geoip-us"}
+    and rsets["home-geo-geosite-openai"]["url"].endswith("/geo/geosite/openai.srs")
+    and rsets["home-geo-geoip-us"]["url"].endswith("/geo/geoip/us.srs")
+    and all(r["type"] == "remote" and r["format"] == "binary"
+            and r["download_detour"] == "direct" and r["update_interval"] == "24h"
+            for r in rsets.values()),
+    "geo：sb 远程 rule_set 拉 bgpeer/rules 的 srs（直连下载、24h 更新）")
+chk(any(r.get("rule_set") and r.get("outbound") == m.HOME_OUT_TAG
+        for r in sb_geo["route"]["rules"])
+    and any(r.get("rule_set") and r.get("network") == "udp" and r.get("action") == "reject"
+            for r in sb_geo["route"]["rules"]),
+    "geo：sb 命中走家宽、UDP 关时命中 UDP 拒绝")
+chk(sb_geo["experimental"]["cache_file"]["enabled"] is True, "geo：sb 开 cache_file 持久化规则集")
+chk(m._home_sb_cfg(sb_geo, geo_st, "sb") is None, "geo：sb 重复 apply 幂等")
+# cn-block 的规则集不被家宽清理误伤
+sb_cn = json.loads(json.dumps(sb_geo))
+sb_cn["route"]["rule_set"].append({"type": "remote", "tag": "cnblk-cn-site",
+                                   "format": "binary", "url": "https://sub.example/cn.srs"})
+sb_cn["route"]["rules"].append({"rule_set": "cnblk-cn-site", "action": "reject"})
+back_geo = m._home_sb_cfg(sb_cn, None, "sb")
+chk([r["tag"] for r in back_geo["route"]["rule_set"]] == ["cnblk-cn-site"]
+    and back_geo["experimental"]["cache_file"]["enabled"] is True,
+    "geo：删家宽只撤 home-geo 规则集，cn-block 的保留、cache_file 不撤")
+back_geo2 = m._home_sb_cfg(sb_geo, None, "sb")
+chk(json.dumps(back_geo2, sort_keys=True) == json.dumps(SB0, sort_keys=True),
+    "geo：删家宽 sb 回到原样（rule_set/cache_file/sniff 全清）")
+
+xr_geo = m._home_xr_cfg(XR0, geo_st, "xray")
+chk(any("geosite:openai" in r.get("domain", []) and "geosite:anthropic" in r["domain"]
+        and r.get("outboundTag") == m.HOME_OUT_TAG for r in xr_geo["routing"]["rules"])
+    and any("geoip:us" in r.get("ip", []) and r.get("outboundTag") == m.HOME_OUT_TAG
+            for r in xr_geo["routing"]["rules"]),
+    "geo：xray routing 写 geosite:/geoip: 引用走家宽")
+chk(any("geosite:openai" in r.get("domain", []) and r.get("outboundTag") == "block"
+        and r.get("network") == "udp" for r in xr_geo["routing"]["rules"]),
+    "geo：xray UDP 关时命中 UDP 丢 block")
+xr_degraded = m._home_xr_cfg(XR0, geo_st, "xray", geo=False)
+chk(not any("geosite:" in e or "geoip:" in e
+            for r in xr_degraded["routing"]["rules"]
+            for e in r.get("domain", []) + r.get("ip", []))
+    and any("domain:netflix.com" in r.get("domain", [])
+            for r in xr_degraded["routing"]["rules"]),
+    "geo：xray 降级去掉 geo 引用、域名规则保留")
+chk(m._home_xr_cfg(xr_geo, geo_st, "xray") is None, "geo：xray 重复 apply 幂等")
+chk(json.dumps(m._home_xr_cfg(xr_geo, None, "xray"), sort_keys=True)
+    == json.dumps(XR0, sort_keys=True), "geo：删家宽 xray 回到原样")
+
+# dat 补齐：缺了下载、齐了不重复下、下载失败且无 dat 返回 False
+dl_calls = []
+def fake_dl(url, dest):
+    dl_calls.append(url)
+    with open(dest, "wb") as f:
+        f.write(b"x" * 200000)
+old_dl = m._dl_gh; m._dl_gh = fake_dl
+chk(m._home_ensure_dat(["geosite", "geoip"]) is True and len(dl_calls) == 2
+    and os.path.exists(f"{m.XRAY_DIR}/geosite.dat")
+    and os.path.exists(f"{m.XRAY_DIR}/geoip.dat"), "geo：dat 缺失自动下载到 XRAY_DIR")
+chk(m._home_ensure_dat(["geosite", "geoip"]) is True and len(dl_calls) == 2,
+    "geo：dat 新鲜不重复下载")
+os.remove(f"{m.XRAY_DIR}/geoip.dat")
+m._dl_gh = lambda url, dest: (_ for _ in ()).throw(RuntimeError("net down"))
+chk(m._home_ensure_dat(["geoip"]) is False, "geo：dat 下载失败且无旧 dat 返回 False（降级）")
+m._dl_gh = old_dl
+
+# apply 降级：xray 校验因 geo 引用失败 → 去掉 geo 重试成功，sing-box 侧照常
+json.dump(SB0, open(f"{m.SB_DIR}/config.json", "w"))
+json.dump(XR0, open(f"{m.XRAY_DIR}/config.json", "w"))
+open(m.NODE_FILE, "w").write("vless://" + "uuid" + "@" + "node.example:443#🇺🇸USA·reality-vision\n" + TAIL)
+old_check, old_ensure = m.core_check, m._home_ensure_dat
+m._home_ensure_dat = lambda kinds: True
+def geo_check(binp, path):
+    return (False, "geosite not found") if "geosite:" in open(path).read() else (True, "")
+m.core_check = geo_check
+ok, errs, _l = m._home_apply(geo_st)
+xr_written = json.load(open(f"{m.XRAY_DIR}/config.json"))
+sb_written = json.load(open(f"{m.SB_DIR}/config.json"))
+chk(ok and not any("geosite:" in e for r in xr_written["routing"]["rules"]
+                   for e in r.get("domain", []))
+    and any(r.get("rule_set") for r in sb_written["route"]["rules"]),
+    "geo：apply 时 xray 校验不过自动降级、sing-box geo 规则照常写入")
+m.core_check, m._home_ensure_dat = old_check, old_ensure
+m._home_apply(None, old_st=m._home_load())
+
+# 添加规则子菜单：1 域名/IP 批量 / 2 geosite 校验忽略写错 / 3 geoip / 0 返回
+json.dump(SB0, open(f"{m.SB_DIR}/config.json", "w"))
+json.dump(XR0, open(f"{m.XRAY_DIR}/config.json", "w"))
+open(m.NODE_FILE, "w").write("vless://" + "uuid" + "@" + "node.example:443#🇺🇸USA·reality-vision\n" + TAIL)
+m._home_apply(st(split=False, rules=["netflix.com"]))
+old_geo_check = m._home_geo_check
+m._home_geo_check = lambda kind, cat: {"openai": True, "anthropic": True,
+                                       "us": True}.get(cat, False)
+def drive_rules(answers):
+    queue = list(answers)
+    old_ask = m._ask
+    m._ask = lambda prompt="": queue.pop(0)
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            m._home_rules_menu(m._home_load())
+    finally:
+        m._ask = old_ask
+    chk(not queue, f"规则菜单输入全部消费 {answers}")
+    return buf.getvalue()
+out = drive_rules(["1", "2", "openai,claude,notexist-xyz", "0",
+                   "1", "3", "us,us", "0",
+                   "1", "1", "example.org,bad domain!,netflix.com", "0", "0"])
+chk("1. 域名/IP" in out and "2. geosite" in out and "3. geoip" in out and "0. 返回" in out,
+    "添加规则子菜单：1域名/IP 2geosite 3geoip 0返回")
+chk(m._home_load()["rules"] == ["netflix.com", "geosite:openai", "geosite:anthropic",
+                                "geoip:us", "example.org"],
+    "添加规则：批量添加、claude→anthropic、重复跳过")
+chk("geosite:notexist-xyz 不存在" in out and "已忽略" in out
+    and "claude 对应 anthropic 类别" in out,
+    "添加规则：写错类别提示并忽略、别名有说明")
+# 逐个删除 geo 规则
+out = drive_rules(["2", "2", "0"])
+chk(m._home_load()["rules"] == ["netflix.com", "geosite:anthropic", "geoip:us", "example.org"],
+    "删除规则：geo 规则可逐个删")
+m._home_geo_check = old_geo_check
+m._home_apply(None, old_st=m._home_load())
+
+# ── 规则集刷新：手动按钮立即拉最新 / 每天自动 / 失败保留旧的 ─────────────────────
+json.dump(SB0, open(f"{m.SB_DIR}/config.json", "w"))
+json.dump(XR0, open(f"{m.XRAY_DIR}/config.json", "w"))
+open(m.NODE_FILE, "w").write("vless://" + "uuid" + "@" + "node.example:443#🇺🇸USA·reality-vision\n" + TAIL)
+m._home_ensure_dat = lambda kinds: True
+m._home_apply(st(split=True, rules=["geosite:openai", "geoip:us"]))
+m._home_ensure_dat = old_ensure
+open(f"{m.SB_DIR}/cache.db", "wb").write(b"old-cache")
+sh_calls = []
+old_sh, old_sleep = m.sh, m.time.sleep
+m.time.sleep = lambda s: None
+m.sh = lambda cmd, check=True: (sh_calls.append(cmd),
+                                "active" if "is-active" in cmd else "")[1]
+dl_calls.clear(); m._dl_gh = fake_dl
+m._home_geo_check = lambda kind, cat: True
+chk(m._home_geo_refresh(m._home_load(), manual=True) is True
+    and len(dl_calls) == 2 and "systemctl restart xray" in sh_calls
+    and "systemctl restart sing-box" in sh_calls
+    and not os.path.exists(f"{m.SB_DIR}/cache.db.bak"),
+    "刷新规则集（手动）：dat 拉最新+重启 xray、清 sb 缓存重拉")
+# 类别已不存在 / 网络校验不了：整批不刷、保留旧的
+open(f"{m.SB_DIR}/cache.db", "wb").write(b"old-cache")
+dl_calls.clear(); sh_calls.clear()
+m._home_geo_check = lambda kind, cat: False
+chk(m._home_geo_refresh(m._home_load(), manual=True) is False
+    and not dl_calls and not sh_calls
+    and open(f"{m.SB_DIR}/cache.db", "rb").read() == b"old-cache",
+    "刷新规则集：类别不存在整批不刷、保留旧规则集")
+m._home_geo_check = lambda kind, cat: None
+chk(m._home_geo_refresh(m._home_load(), manual=True) is False and not dl_calls,
+    "刷新规则集：网络校验不了保留旧的")
+# sb 重拉失败：还原旧缓存
+m._home_geo_check = lambda kind, cat: True
+m.sh = lambda cmd, check=True: (sh_calls.append(cmd),
+                                "inactive" if "is-active" in cmd else "")[1]
+chk(m._home_geo_refresh(m._home_load(), manual=True) is False
+    and open(f"{m.SB_DIR}/cache.db", "rb").read() == b"old-cache",
+    "刷新规则集：sing-box 重拉失败还原旧缓存")
+# 每日自动：只刷 dat，不清 sb 缓存不重启 sb
+dl_calls.clear(); sh_calls.clear()
+m.sh = lambda cmd, check=True: (sh_calls.append(cmd),
+                                "active" if "is-active" in cmd else "")[1]
+m._home_geo_daily()
+chk(len(dl_calls) == 2 and "systemctl restart sing-box" not in sh_calls
+    and open(f"{m.SB_DIR}/cache.db", "rb").read() == b"old-cache",
+    "刷新规则集（每天自动）：只刷 xray dat，sing-box 靠 24h 自更新不重启")
+# 菜单按钮：分流规则界面 4 刷新规则集
+refresh_calls = []
+old_refresh = m._home_geo_refresh
+m._home_geo_refresh = lambda st_, manual=True: refresh_calls.append(manual) or True
+out = drive_rules(["4", "0"])
+chk("4. 刷新规则集" in out and refresh_calls == [True],
+    "分流规则界面有「4 刷新规则集」手动按钮")
+m._home_geo_refresh = old_refresh
+m._home_geo_check = old_geo_check
+m._dl_gh = old_dl; m.sh = old_sh; m.time.sleep = old_sleep
+m._home_apply(None, old_st=m._home_load())
+
 print()
 if fails:
     print(f"✖ {len(fails)} 项失败"); sys.exit(1)
