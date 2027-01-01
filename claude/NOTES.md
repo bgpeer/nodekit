@@ -405,5 +405,13 @@
   `_home_sync_link` append 到 NODE_FILE 的 `# 订阅链接:` 尾部之后、订阅读不到（测试夹具
   缺尾部假绿）。已改走 `_node_file_parts()` 只进链接段 + 尾部误置链接清理 + 自愈，
   并按 CDN 模式加 `in_sub` 加入配置开关（默认开，关时核心/分流保留；菜单 9→4 再加全局一键开关）。
+- 节点名只用落地名、不加中转机前缀（2027-01-01 仓库主人：「前面加了日本他就会被
+  扫进日本那个组」）：`_home_link` 不拼 `_tag(prefix,…)`，存量带前缀链接由
+  `_home_sync_links` 按状态 link/入站端口识别替换。家宽节点不进任何 url-test 自动
+  选择组（国家/其他/全部自动选择，三格式）：按 ss2022 识别（`_is_home_node`，
+  本脚本只有家宽入口是 ss2022；外部聚合 ss2022 一并当家宽、只影响自动组），
+  mihomo exclude-filter 精确名单、sing-box urltest 展开剔除、小火箭显式成员/
+  regex 负向前瞻；select 服务组保留手动选。聚合两台同名落地靠 `_dedup_names`
+  加 ¹² 区分。
 - 本地模拟：claude/tests/test_home_egress.py 起假 SOCKS5 服务端测认证/转发/错密码/UDP，
   并覆盖多落地逐个增删、ss2022 三格式、老状态迁移、自愈。
