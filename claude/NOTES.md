@@ -423,5 +423,23 @@
   🇨🇳中国自动选择引用、组却只在有中国节点时生成 → FlClash 整份配置加载失败
   （跟 us 扫美国组无关，是中国组悬空引用）。直连分支必须 `and cn` 设防，
   三格式都查「被引用的组都存在」。
+- 分流规则三类（2027-01-01 仓库主人规格）：添加规则子菜单 1 域名/IP / 2 geosite /
+  3 geoip / 0 返回，都支持逗号批量。状态统一存字符串（域名/IP 段/`geosite:openai`/
+  `geoip:us`），列表显示即类型、可逐个删，预设/手加兼容。类别来自 bgpeer/rules
+  （geo/<kind>/<类别>.srs 等五格式，每天同步 Loyalsoldier）：sing-box 远程 rule_set
+  （tag `home-geo-` 前缀，jsDelivr URL、download_detour 直连、24h 更新、cache_file
+  持久化，同 cn-block 打法；清理只撤 home-geo、cnblk- 不动，无规则集时撤自己开的
+  cache_file）；xray 无 srs，用 routing `geosite:`/`geoip:` 引用 + Loyalsoldier 原版
+  dat（rules 类别即从这两份 dat 拆的；dat 放 XRAY_DIR，unit 带
+  `XRAY_LOCATION_ASSET`，write_service 新装自带、老机器 `_home_ensure_dat` 就地补
+  unit 行；dat 缺了下载、超 7 天刷新、失败留旧）。类别添加时 HEAD 校验 srs 存在
+  （jsDelivr→raw，两源 404=不存在提示忽略，网络问题=无法校验忽略；只有确认存在
+  才加，写错类别注入远程 rule_set 会让 sing-box 起不来）；别名 claude→anthropic
+  （rules 无 claude 类别）。xray dat 不齐或类别不在 dat 里（自定义类别）→ apply
+  校验失败自动降级去 geo 引用重试 + 屏上提示，sing-box 侧照常，不陪绑整份 apply。
+  刷新（2027-01-01 仓库主人定版）：每天 cfg-auto 03:20 自动刷 xray dat（变了才重启
+  xray；sing-box 靠 rule_set 24h 自更新不每天重启）；分流规则界面 4「刷新规则集」
+  手动立即刷（dat 强下 + 清 sb cache.db 逼重拉重启，起不来还原旧缓存）。刷新前先
+  校验类别还在：类别没了/网络校验不了整批不刷、保留旧的并提示。
 - 本地模拟：claude/tests/test_home_egress.py 起假 SOCKS5 服务端测认证/转发/错密码/UDP，
-  并覆盖多落地逐个增删、ss2022 三格式、老状态迁移、自愈。
+  并覆盖多落地逐个增删、ss2022 三格式、老状态迁移、自愈、geo 规则两核引用/校验忽略/降级。

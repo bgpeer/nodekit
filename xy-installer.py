@@ -2125,8 +2125,11 @@ def write_service(name, binpath, cfg):
             f"{unit_path} 已存在且指向别的程序（可能是 mack-a 等现有安装）。"
             f"本脚本不覆盖它以免破坏现有服务。请在干净的机器上运行，"
             f"或先卸载现有 {name}（systemctl disable --now {name} 并删除该 unit）。")
+    # xray 的 geosite:/geoip: 引用（家宽分流）靠 dat 文件，放 XRAY_DIR 并用环境变量指过去；
+    # 没 dat 时 xray 照常启动（只有引用了 geo 的配置才需要），这行无害
+    env_line = f"Environment=XRAY_LOCATION_ASSET={XRAY_DIR}\n" if name == "xray" else ""
     unit = (f"[Unit]\nAfter=network.target nss-lookup.target\n"
-            f"[Service]\nExecStart={binpath} run -c {cfg}\n"
+            f"[Service]\n{env_line}ExecStart={binpath} run -c {cfg}\n"
             f"{UNIT_RELOAD_LINE}"
             f"Restart=on-failure\nRestartSec=3\nLimitNOFILE=1000000\n"
             f"[Install]\nWantedBy=multi-user.target\n")
@@ -8834,6 +8837,7 @@ def cfg_auto_run():
         print(f"{time.strftime('%F %T')} 已清掉重复的 CDN 节点")
     if _home_links_heal():                      # 家宽链接旧版写到 # 尾部之后、订阅读不到：搬正（聚合主机下轮重新生成带上）
         print(f"{time.strftime('%F %T')} 家宽落地已同步到订阅（ss2022 入口）")
+    _home_geo_daily()                           # 家宽 geosite/geoip 规则集每日刷新（xray dat；sing-box 靠 rule_set 24h 自更新）
     if _acme_cron_heal():                       # crontab 里 acme.sh 的续期任务没了：补上，不然证书到期全断
         print(f"{time.strftime('%F %T')} 已补上 acme.sh 的证书自动续期任务")
     if fake_site_heal():                        # 伪装站还是老的全网一样的默认页：换成本机生成的（只写静态文件）
@@ -11791,7 +11795,7 @@ def bt_menu():
 #       link_to_proxy/parse_nodes 管线渲染三份订阅，不另起炉灶；三端客户端都认 ss2022。
 # 两种模式（分流开关，默认关；规则全局共用一套，命中走 split_target 指定落地，默认第一个）：
 #   关 = 按入站：选哪个家宽节点就走哪个落地，其他入站直出（从哪进从哪出）。
-#   开 = 按目标：其他入站命中规则（域名后缀/IP 段）走分流出口落地、未命中直出；
+#   开 = 按目标：其他入站命中规则（域名后缀/IP 段/geosite 类别/geoip 类别）走分流出口落地、未命中直出；
 #       家宽节点入站永远走自己那个落地（选了节点就认节点）。
 # 落地机挂了不回退直出（防出口 IP 悄悄变回 VPS 被误判）：连接直接失败。
 # UDP 默认关：家宽 SOCKS5 多为 TCP only，默认家宽入站只收 TCP、分流命中的 UDP 直接拒绝，
@@ -11802,6 +11806,20 @@ def bt_menu():
 HOME_IN_TAG  = "home-egress-in"     # 家宽入站 tag 前缀（多落地：-2/-3…；增删协议按 tag 保留）
 HOME_OUT_TAG = "home-egress"        # SOCKS5 出站 tag 前缀（多落地同上）
 HOME_METHOD  = "2022-blake3-aes-128-gcm"   # 入口 ss2022（2027-01-01 仓库主人定：三端都认、防重放）
+# 分流规则三类（2027-01-01 仓库主人规格）：域名/IP 手加、geosite 类别、geoip 类别。
+# 状态里统一存字符串：域名后缀 / IP 段 / "geosite:openai" / "geoip:us"，列表显示即类型。
+# geosite/geoip 类别来自 bgpeer/rules（每天同步 Loyalsoldier 拆成五格式）：
+#   sing-box 用远程 rule_set 拉 geo/<kind>/<类别>.srs（同 cn-block 的打法，24h 自动更新）；
+#   xray 没有 srs，用 routing 的 geosite:/geoip: 引用 + Loyalsoldier 原版 dat 文件
+#   （rules 仓库的类别就是从这两份 dat 拆的，类别对得上；dat 放 XRAY_DIR，
+#    unit 里 XRAY_LOCATION_ASSET 指过去，缺了/旧了 apply 时自动补下载）。
+HOME_RULES_CDN = "https://cdn.jsdelivr.net/gh/bgpeer/rules@main/geo"
+HOME_RULES_RAW = "https://raw.githubusercontent.com/bgpeer/rules/main/geo"
+HOME_GEO_ALIAS = {"claude": "anthropic"}   # rules 仓库没有 claude 类别，claude.ai 在 anthropic 里
+HOME_DAT_URLS = {
+    "geosite": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/geosite.dat",
+    "geoip":   "https://raw.githubusercontent.com/Loyalsoldier/geoip/release/geoip.dat",
+}
 # 分流规则预设：一键启用的常用域名组（后缀匹配，含子域名）。只是省得手敲，可随时关。
 HOME_PRESETS = {
     "ai":     ("AI 服务", ["openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com",
@@ -11924,11 +11942,65 @@ def _home_rules(st):
     return out
 
 def _home_rule_split(rules):
-    """规则分域名后缀 / IP 段两组（两核写法不同）。"""
-    doms, ips = [], []
+    """规则分四组：域名后缀 / IP 段 / geosite 类别 / geoip 类别（两核写法不同）。"""
+    doms, ips, geosite, geoip = [], [], [], []
     for r in rules:
-        (ips if _home_is_ip_rule(r) else doms).append(r)
-    return doms, ips
+        if isinstance(r, str) and r.startswith("geosite:"):
+            geosite.append(r[len("geosite:"):])
+        elif isinstance(r, str) and r.startswith("geoip:"):
+            geoip.append(r[len("geoip:"):])
+        elif _home_is_ip_rule(r):
+            ips.append(r)
+        else:
+            doms.append(r)
+    return doms, ips, geosite, geoip
+
+def _home_geo_tag(kind, cat):
+    """sing-box 远程 rule_set 的 tag（home-geo- 前缀，清理时按它认自己注入的）。"""
+    return f"home-geo-{kind}-{cat}"
+
+def _home_geo_url(kind, cat):
+    return f"{HOME_RULES_CDN}/{kind}/{cat}.srs"
+
+def _home_norm_geo(kind, s):
+    """类别名输入 → 规范化类别（小写、去 geosite:/geoip: 前缀、别名映射）或 None。
+       返回 (类别, 别名说明)；不合法返回 (None, "")。只查写法，存在与否另行校验。"""
+    s = (s or "").strip().lower()
+    for p in ("geosite:", "geoip:"):
+        if s.startswith(p):
+            s = s[len(p):]
+    if not re.fullmatch(r"[a-z0-9][a-z0-9!_-]*", s):
+        return None, ""
+    if s in HOME_GEO_ALIAS:
+        return HOME_GEO_ALIAS[s], f"{s} 对应 {HOME_GEO_ALIAS[s]} 类别"
+    return s, ""
+
+def _home_geo_check(kind, cat):
+    """校验类别在 bgpeer/rules 里存在：HEAD 探 srs（jsDelivr 优先、raw 回退，同 cn-block）。
+       True=存在；False=两源都 404 确认不存在/写错；None=网络问题暂时校验不了。
+       只有确认存在才让添加——写错的类别注入 sing-box 远程 rule_set 会让核心起不来。"""
+    codes = []
+    for base in (HOME_RULES_CDN, HOME_RULES_RAW):
+        req = urllib.request.Request(f"{base}/{kind}/{cat}.srs", method="HEAD",
+                                     headers={"User-Agent": HTTP_UA})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                codes.append(str(r.status))
+        except urllib.error.HTTPError as e:
+            codes.append(str(e.code))
+        except Exception:
+            codes.append("000")
+        if codes[-1] == "200":
+            return True
+    return False if all(c == "404" for c in codes) else None
+
+def _home_parse_batch(text):
+    """批量输入拆分：逗号/中文逗号/分号/空格分隔，去空保序。"""
+    out = []
+    for tok in re.split(r"[,，;；\s]+", (text or "").strip()):
+        if tok and tok not in out:
+            out.append(tok)
+    return out
 
 def _home_is_ip_rule(r):
     try:
@@ -12054,7 +12126,8 @@ def _home_decide(st, inbound_tag, domain="", ip="", network="tcp"):
     norm, _ = _home_norm_state(st)
     if not norm.get("split"):
         return "direct"
-    doms, ips = _home_rule_split(_home_rules(norm))
+    # geosite/geoip 类别本地没有类别数据、判不了命中，这里按未命中算（真实命中由两核规则集判）
+    doms, ips, _gs, _gi = _home_rule_split(_home_rules(norm))
     hit = False
     d = (domain or "").lower().rstrip(".")
     if d and any(d == s or d.endswith("." + s) for s in doms):
@@ -12106,32 +12179,42 @@ def _home_sb_rules(st, core_landings):
     norm, _ = _home_norm_state(st) if st else (None, False)
     if norm and norm.get("split"):
         target = _home_split_target(norm)
-        doms, ips = _home_rule_split(_home_rules(norm))
+        doms, ips, geosite, geoip = _home_rule_split(_home_rules(norm))
+        geo_tags = [_home_geo_tag("geosite", c) for c in geosite] + \
+                   [_home_geo_tag("geoip", c) for c in geoip]
         if target and not target.get("udp"):
             if doms: rules.append({"domain_suffix": doms, "network": "udp", "action": "reject"})
             if ips:  rules.append({"ip_cidr": ips, "network": "udp", "action": "reject"})
+            if geo_tags: rules.append({"rule_set": geo_tags, "network": "udp", "action": "reject"})
         if target:
             if doms: rules.append({"domain_suffix": doms, "outbound": _home_out_tag(target)})
             if ips:  rules.append({"ip_cidr": ips, "outbound": _home_out_tag(target)})
+            if geo_tags: rules.append({"rule_set": geo_tags, "outbound": _home_out_tag(target)})
     return rules
 
-def _home_xr_rules(st, core_landings):
+def _home_xr_rules(st, core_landings, geo=True):
+    """xray 家宽规则。geo=False 时不写 geosite:/geoip: 引用（dat 缺失/类别不在 dat 里
+       时的降级：xray 校验不过会整份配置起不来，宁可 xray 侧分流少这两类）。"""
     rules = [{"type": "field", "inboundTag": [_home_in_tag(l)],
               "outboundTag": _home_out_tag(l)} for l in core_landings]
     norm, _ = _home_norm_state(st) if st else (None, False)
     if norm and norm.get("split"):
         target = _home_split_target(norm)
-        doms, ips = _home_rule_split(_home_rules(norm))
+        doms, ips, geosite, geoip = _home_rule_split(_home_rules(norm))
+        if not geo:
+            geosite, geoip = [], []
+        dom_entries = [f"domain:{d}" for d in doms] + [f"geosite:{c}" for c in geosite]
+        ip_entries = ips + [f"geoip:{c}" for c in geoip]
         if target and not target.get("udp"):
-            if doms: rules.append({"type": "field", "network": "udp",
-                                   "domain": [f"domain:{d}" for d in doms], "outboundTag": "block"})
-            if ips:  rules.append({"type": "field", "network": "udp", "ip": ips,
-                                   "outboundTag": "block"})
+            if dom_entries: rules.append({"type": "field", "network": "udp",
+                                          "domain": dom_entries, "outboundTag": "block"})
+            if ip_entries:  rules.append({"type": "field", "network": "udp", "ip": ip_entries,
+                                          "outboundTag": "block"})
         if target:
-            if doms: rules.append({"type": "field", "domain": [f"domain:{d}" for d in doms],
-                                   "outboundTag": _home_out_tag(target)})
-            if ips:  rules.append({"type": "field", "ip": ips,
-                                   "outboundTag": _home_out_tag(target)})
+            if dom_entries: rules.append({"type": "field", "domain": dom_entries,
+                                          "outboundTag": _home_out_tag(target)})
+            if ip_entries:  rules.append({"type": "field", "ip": ip_entries,
+                                          "outboundTag": _home_out_tag(target)})
     return rules
 
 def _home_sb_is_own_rule(r):
@@ -12139,6 +12222,10 @@ def _home_sb_is_own_rule(r):
         return False
     if _home_is_own_tag(r.get("outbound"), HOME_OUT_TAG):
         return True
+    rs = r.get("rule_set")
+    tags = rs if isinstance(rs, list) else [rs]
+    if any(isinstance(t, str) and t.startswith("home-geo-") for t in tags):
+        return True          # geosite/geoip 分流规则（UDP 拒绝那条也靠这个认）
     # UDP 拒绝规则没有 outbound 标记，靠形状认（cn-block 的拒绝带 rule_set、BT 带 protocol，不会误伤）
     return (r.get("action") == "reject" and r.get("network") == "udp"
             and ("domain_suffix" in r or "ip_cidr" in r) and "rule_set" not in r)
@@ -12167,6 +12254,9 @@ def _home_sb_cfg(conf, st, core="sb"):
                         if not _home_is_own_tag(ob.get("tag"), HOME_OUT_TAG)]
     route = new.get("route") if isinstance(new.get("route"), dict) else {}
     rules = [r for r in route.get("rules") or [] if not _home_sb_is_own_rule(r)]
+    # geosite/geoip 远程规则集（home-geo- 前缀）：先剥自己的，cn-block 的 cnblk- 不动
+    rsets = [r for r in route.get("rule_set") or []
+             if not str(r.get("tag", "")).startswith("home-geo-")]
     norm, _ = _home_norm_state(st) if st else (None, False)
     if norm:
         mine = _home_core_landings(norm, core)
@@ -12176,6 +12266,27 @@ def _home_sb_cfg(conf, st, core="sb"):
         if norm.get("split") and target and target not in outs:
             outs.append(target)          # 分流出口落地在两核都要有出站
         new["outbounds"].extend(_home_sb_outbound(l) for l in outs)
+        if norm.get("split") and target:
+            _doms, _ips, geosite, geoip = _home_rule_split(_home_rules(norm))
+            geo_cats = [("geosite", c) for c in geosite] + [("geoip", c) for c in geoip]
+            if geo_cats:
+                # 规则集下载走直连出站（同 cn-block）；直连出站没 tag 就补一个
+                direct_tag = ""
+                for ob in new["outbounds"]:
+                    if ob.get("type") == "direct":
+                        ob.setdefault("tag", "direct"); direct_tag = ob["tag"]; break
+                if not direct_tag:
+                    new["outbounds"].append({"type": "direct", "tag": "direct"})
+                    direct_tag = "direct"
+                for kind, cat in geo_cats:
+                    rsets.append({"type": "remote", "tag": _home_geo_tag(kind, cat),
+                                  "format": "binary", "url": _home_geo_url(kind, cat),
+                                  "download_detour": direct_tag, "update_interval": "24h"})
+                # 远程 rule_set 开 cache_file 持久化：重启不重新拉、离线也能用上次的（同 cn-block）
+                exp = new.get("experimental") if isinstance(new.get("experimental"), dict) else {}
+                cf = exp.get("cache_file") if isinstance(exp.get("cache_file"), dict) else {}
+                cf["enabled"] = True; cf.setdefault("path", f"{SB_DIR}/cache.db")
+                exp["cache_file"] = cf; new["experimental"] = exp
         if mine or norm.get("split"):
             # 插在 BT 规则（sniff / protocol 拒绝）之后、其余规则之前：
             # BT 先拒、家宽其次、cn-block 的拒绝在 cn-block 重注入时会排到家宽前面（见节首优先级）
@@ -12188,6 +12299,17 @@ def _home_sb_cfg(conf, st, core="sb"):
                 rules.insert(0, {"action": "sniff"})   # 域名规则要靠嗅探拿目标域名（IP 目标时）
     elif had and not bt_enabled():
         rules = [r for r in rules if r != {"action": "sniff"}]   # 自己加的 sniff 随删除清掉
+    if rsets:
+        route["rule_set"] = rsets
+    else:
+        route.pop("rule_set", None)
+        # 没有任何远程规则集了：自己开的 cache_file 一并撤（cn-block 还在用时 rsets 非空、不撤）
+        exp = new.get("experimental") if isinstance(new.get("experimental"), dict) else None
+        if exp and isinstance(exp.get("cache_file"), dict) \
+                and exp["cache_file"].get("path") == f"{SB_DIR}/cache.db":
+            exp.pop("cache_file", None)
+            if not exp:
+                new.pop("experimental", None)
     if rules:
         route["rules"] = rules
         new["route"] = route
@@ -12199,9 +12321,10 @@ def _home_sb_cfg(conf, st, core="sb"):
             new.pop("route", None)
     return None if json.dumps(new, sort_keys=True) == json.dumps(conf, sort_keys=True) else new
 
-def _home_xr_cfg(conf, st, core="xray"):
+def _home_xr_cfg(conf, st, core="xray", geo=True):
     """xray 版 _home_sb_cfg。分流开时给非 vision 入站开 sniffing（域名规则要目标域名），
-       关/删时若 BT 也关就撤掉 sniffing，回到原样。"""
+       关/删时若 BT 也关就撤掉 sniffing，回到原样。geo=False 时不写 geosite:/geoip:
+       引用（dat 不可用时的降级，见 _home_xr_rules）。"""
     import copy
     new = copy.deepcopy(conf)
     had = any(_home_is_own_tag(ib.get("tag"), HOME_IN_TAG) for ib in new.get("inbounds") or []) or \
@@ -12225,7 +12348,7 @@ def _home_xr_cfg(conf, st, core="xray"):
             at = 0
             while at < len(rules) and rules[at].get("protocol") == ["bittorrent"]:
                 at += 1
-            rules[at:at] = _home_xr_rules(norm, mine)
+            rules[at:at] = _home_xr_rules(norm, mine, geo=geo)
     sniff = bool(norm and norm.get("split")) or bt_enabled()
     for ib in new["inbounds"]:
         if (ib.get("settings") or {}).get("flow") == "xtls-rprx-vision":
@@ -12338,6 +12461,138 @@ def _home_links_heal():
     except Exception:
         return False
 
+def _home_dat_download(kind):
+    """下载一份 dat 到 XRAY_DIR（先下到临时文件、验大小再替换，失败保留旧的）。
+       返回 (是否成功, 内容是否变化)。"""
+    import hashlib
+    path = f"{XRAY_DIR}/{kind}.dat"
+    tmp = path + ".new"
+    try:
+        os.makedirs(XRAY_DIR, exist_ok=True)
+        _dl_gh(HOME_DAT_URLS[kind], tmp)
+        if os.path.getsize(tmp) <= 100000:
+            raise RuntimeError("下载到的 dat 太小，不像真的")
+        def _sha(p):
+            return hashlib.sha256(open(p, "rb").read()).hexdigest() if os.path.exists(p) else ""
+        changed = _sha(tmp) != _sha(path)
+        os.replace(tmp, path)
+        return True, changed
+    except Exception as e:
+        try: os.remove(tmp)
+        except OSError: pass
+        print(f"  ⚠ {kind}.dat 下载失败（{str(e).splitlines()[-1][:80]}），保留旧的")
+        return False, False
+
+def _home_ensure_dat(kinds):
+    """xray 的 geosite:/geoip: 引用靠 dat 文件：确保 XRAY_DIR 里有（缺了下载、
+       超过 7 天尝试刷新，刷新失败保留旧的），并确保 xray unit 带
+       XRAY_LOCATION_ASSET 指到 XRAY_DIR（老机器 unit 没有这行、就地补）。
+       返回 dat 是否齐全（齐全 xray 侧 geo 规则才写；不齐降级、sing-box 侧不受影响）。"""
+    ok = True
+    for kind in kinds:
+        path = f"{XRAY_DIR}/{kind}.dat"
+        fresh = os.path.exists(path) and os.path.getsize(path) > 100000 \
+            and time.time() - os.path.getmtime(path) < 7 * 86400
+        if fresh:
+            continue
+        done, _changed = _home_dat_download(kind)
+        if not done and not (os.path.exists(path) and os.path.getsize(path) > 100000):
+            print(f"  ⚠ xray 侧 {kind} 分流规则暂不生效，sing-box 侧照常")
+            ok = False
+    unit = "/etc/systemd/system/xray.service"
+    try:
+        txt = open(unit, encoding="utf-8").read()
+        if "XRAY_LOCATION_ASSET" not in txt and "[Service]" in txt:
+            txt = txt.replace("[Service]\n",
+                              f"[Service]\nEnvironment=XRAY_LOCATION_ASSET={XRAY_DIR}\n", 1)
+            open(unit, "w", encoding="utf-8").write(txt)
+            sh("systemctl daemon-reload", check=False)
+    except OSError:
+        pass
+    return ok
+
+def _home_geo_refresh(st, manual=True):
+    """刷新 geosite/geoip 规则集（手动按钮 / 每天 cfg-auto 03:20 自动）。
+       先校验每个类别在 bgpeer/rules 还存在：类别没了或网络校验不了就整批不刷、
+       保留旧的（清了 sing-box 缓存又拉不到会让核心起不来）。
+       xray 侧：dat 强制下载最新，内容变了重启 xray。
+       sing-box 侧：远程 rule_set 本来 24h 自动更新；手动刷新清 cache.db 逼它立即
+       重拉并重启，起不来就还原旧缓存再重启（同 cn-block 立即更新的打法）。
+       每日自动只刷 dat（sing-box 靠自身 24h 更新，不每天重启断连接）。
+       返回是否刷新成功。"""
+    norm, _ = _home_norm_state(st) if st else (None, False)
+    if not norm:
+        if manual: print("  还没有落地机，没有规则集要刷新。")
+        return False
+    _d, _i, geosite, geoip = _home_rule_split(_home_rules(norm))
+    cats = [("geosite", c) for c in geosite] + [("geoip", c) for c in geoip]
+    if not cats:
+        if manual: print("  没有 geosite/geoip 规则，无需刷新（域名/IP 规则不用刷新）。")
+        return False
+    for kind, cat in cats:
+        exists = _home_geo_check(kind, cat)
+        if exists is False:
+            print(f"  ⚠ {kind}:{cat} 在规则仓库里已不存在，保留旧规则集未刷新"
+                  f"（建议删掉这条规则）")
+            return False
+        if exists is None:
+            print(f"  ⚠ {kind}:{cat} 暂时无法校验（网络问题），保留旧规则集未刷新")
+            return False
+    if not norm.get("split"):
+        if manual:
+            print("  ✓ 类别都还在。分流开关没开，规则集还没注入核心，开分流后自动拉取。")
+        return True
+    ok = True
+    # xray：dat 拉最新，变了才重启
+    if os.path.exists(f"{XRAY_DIR}/config.json"):
+        kinds = (["geosite"] if geosite else []) + (["geoip"] if geoip else [])
+        changed = False
+        for kind in kinds:
+            done, ch = _home_dat_download(kind)
+            ok = ok and done
+            changed = changed or ch
+        _home_ensure_dat([])          # 顺手补 unit 的 XRAY_LOCATION_ASSET（老机器）
+        if changed:
+            sh("systemctl restart xray", check=False)
+            if manual: print("  ✓ xray 的 dat 已更新并重启生效")
+        elif manual and ok:
+            print("  ✓ xray 的 dat 已是最新")
+    # sing-box：手动刷新清缓存逼立即重拉；每日自动靠 rule_set 的 24h 更新
+    if manual and os.path.exists(f"{SB_DIR}/config.json"):
+        cache = f"{SB_DIR}/cache.db"
+        baks = []
+        for p in (cache, cache + "-wal", cache + "-shm"):
+            if os.path.exists(p):
+                try: os.replace(p, p + ".bak"); baks.append(p)
+                except OSError: pass
+        sh("systemctl restart sing-box", check=False)
+        time.sleep(2)
+        active = sh("systemctl is-active sing-box", check=False).strip() == "active"
+        if active:
+            for p in baks:
+                try: os.remove(p + ".bak")
+                except OSError: pass
+            print("  ✓ sing-box 规则集已重新拉取生效")
+        else:
+            for p in baks:
+                try: os.replace(p + ".bak", p)
+                except OSError: pass
+            sh("systemctl restart sing-box", check=False)
+            print("  ⚠ sing-box 重新拉取规则集失败，已还原旧缓存重启，规则保持原样")
+            ok = False
+    return ok
+
+def _home_geo_daily():
+    """每天 cfg-auto（03:20）顺手刷新 geo 规则集：只刷 xray 的 dat（sing-box 远程
+       rule_set 自带 24h 自动更新）。没落地/没开分流/没 geo 规则直接跳过、什么都不动。"""
+    st = _home_load()
+    norm, _ = _home_norm_state(st) if st else (None, False)
+    if not norm or not norm.get("split"):
+        return
+    _d, _i, geosite, geoip = _home_rule_split(_home_rules(norm))
+    if geosite or geoip:
+        _home_geo_refresh(norm, manual=False)
+
 def _home_apply(st, refresh_sub=True, restart=True, old_st=None):
     """把落地状态落到两核配置（全有全无、校验不过回滚，同 bt_apply）。
        st=None/无落地 = 全部删除。返回 (ok, errors, links)。没变化的核不写文件、不重启——
@@ -12353,6 +12608,13 @@ def _home_apply(st, refresh_sub=True, restart=True, old_st=None):
         for l in norm["landings"]:
             if l.get("core") not in have:
                 l["core"] = "sb" if "sb" in have else "xray"   # 原核没了就搬到剩下的核，端口/密钥不变
+    # xray 侧 geosite/geoip 引用要 dat 文件：先补齐，补不齐 xray 侧降级不写 geo 引用
+    xr_geo = True
+    if norm and norm.get("split") and any(k == "xray" for k, *_ in present):
+        _d, _i, geosite, geoip = _home_rule_split(_home_rules(norm))
+        kinds = (["geosite"] if geosite else []) + (["geoip"] if geoip else [])
+        if kinds:
+            xr_geo = _home_ensure_dat(kinds)
     plan, errors = [], []
     for key, path, svc, binp, fn in present:
         try:
@@ -12361,28 +12623,45 @@ def _home_apply(st, refresh_sub=True, restart=True, old_st=None):
         except Exception as e:
             errors.append((svc, f"配置读不出来：{e}"))
             continue
-        new = fn(conf, norm, key)
+        new = fn(conf, norm, key, geo=xr_geo) if key == "xray" else fn(conf, norm, key)
         if new is not None:
-            plan.append((path, svc, binp, old_text, new))
+            plan.append([path, svc, binp, old_text, new, conf])
     if errors:
         return False, errors, []
-    for path, svc, binp, old_text, new in plan:
+    for entry in plan:
+        path, svc, binp, old_text, new, conf = entry
         tmp = path + ".home-new.json"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(new, f, ensure_ascii=False, indent=2)
         ok, msg = core_check(binp, tmp)
+        if not ok and svc == "xray" and xr_geo:
+            # 类别不在 dat 里（rules 仓库有、Loyalsoldier dat 没有的自定义类别）：
+            # xray 侧降级去掉 geo 引用重试，别让整份 apply 陪绑，sing-box 侧照常生效
+            degraded = _home_xr_cfg(conf, norm, "xray", geo=False)
+            if degraded is not None:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(degraded, f, ensure_ascii=False, indent=2)
+                ok, msg = core_check(binp, tmp)
+                if ok:
+                    entry[4] = degraded
+                    print("  ⚠ xray 侧 geosite/geoip 分流规则未生效（类别不在 dat 里），"
+                          "sing-box 侧照常")
+            elif degraded is None:
+                ok = True
+                entry[4] = None
         try: os.remove(tmp)
         except OSError: pass
         if not ok:
             return False, [(svc, msg)], []               # 还没写任何一份配置，无需回滚
-    for path, svc, binp, old_text, new in plan:
+    plan = [e for e in plan if e[4] is not None]
+    for path, svc, binp, old_text, new, _conf in plan:
         with open(path, "w", encoding="utf-8") as f:
             json.dump(new, f, ensure_ascii=False, indent=2)
     if plan and restart:
         if norm:
             for l in norm["landings"]:
                 _release_port(int(l["in_port"]))   # next_port 占住的端口松开，核心才能绑上
-        for path, svc, binp, old_text, new in plan:
+        for path, svc, binp, old_text, new, _conf in plan:
             subprocess.Popen(f"systemctl restart {svc}", shell=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try: fw_sync()
@@ -12650,6 +12929,72 @@ def _home_show_test(st, landing):
     print(f"  ✓ UDP 转发：{'支持（可在该落地菜单打开 UDP）' if udp else '不支持（保持 UDP 关即可，UDP 流量会被拒绝、不会直出泄漏）'}")
     return True
 
+def _home_add_rules(st, new_rules):
+    """把一批已校验的新规则并进状态并 apply（失败回滚）。返回是否成功。"""
+    import copy
+    rules = st.get("rules") or []
+    fresh = [r for r in new_rules if r not in rules]
+    if not fresh:
+        return False
+    old = copy.deepcopy(st)
+    st["rules"] = rules + fresh
+    if not _home_report(*_home_apply(st, old_st=old)[:2],
+                        f"已添加 {'、'.join(fresh)}（分流开时生效）"):
+        st.clear(); st.update(old)
+        return False
+    return True
+
+def _home_add_rule_menu(st):
+    """添加分流规则子菜单（2027-01-01 仓库主人规格）：
+       1 域名/IP｜2 geosite｜3 geoip｜0 返回。都支持逗号批量；
+       geosite/geoip 类别先校验存在，写错/没有的提示并忽略，不拖垮整份配置。"""
+    while True:
+        ui_title("添加分流规则")
+        ui_items([(1, "域名/IP（域名后缀或 IP 段，可逗号批量，如 netflix.com,203.0.113.0/24）", None),
+                  (2, "geosite（类别名，可逗号批量，如 openai,claude）", None),
+                  (3, "geoip（类别名，可逗号批量，如 us,telegram）", None),
+                  (0, "返回", None)])
+        c = _ask("选择: ").strip()
+        if c in ("0", ""):
+            return
+        if c == "1":
+            rules = st.get("rules") or []
+            fresh = []
+            for tok in _home_parse_batch(_ask("  规则（逗号分隔）: ")):
+                r = _home_norm_rule(tok)
+                if not r:
+                    print(f"  ✗ {tok} 不合法（域名如 netflix.com，或 IP 段如 203.0.113.0/24），已忽略")
+                elif r in rules or r in fresh:
+                    print(f"  {r} 已有这条规则，跳过")
+                else:
+                    fresh.append(r)
+            if fresh:
+                _home_add_rules(st, fresh)
+        elif c in ("2", "3"):
+            kind = "geosite" if c == "2" else "geoip"
+            rules = st.get("rules") or []
+            fresh = []
+            for tok in _home_parse_batch(_ask(f"  {kind} 类别（逗号分隔）: ")):
+                cat, alias_note = _home_norm_geo(kind, tok)
+                if not cat:
+                    print(f"  ✗ {tok} 类别名不合法，已忽略")
+                    continue
+                if alias_note:
+                    print(f"  ⓘ {alias_note}")
+                entry = f"{kind}:{cat}"
+                if entry in rules or entry in fresh:
+                    print(f"  {entry} 已有这条规则，跳过")
+                    continue
+                exists = _home_geo_check(kind, cat)
+                if exists is True:
+                    fresh.append(entry)
+                elif exists is False:
+                    print(f"  ✗ {entry} 不存在（写错了？），已忽略")
+                else:
+                    print(f"  ✗ {entry} 暂时无法校验（网络问题），已忽略，稍后再加")
+            if fresh:
+                _home_add_rules(st, fresh)
+
 def _home_rules_menu(st):
     import copy
     while True:
@@ -12663,20 +13008,15 @@ def _home_rules_menu(st):
             on = key in (st.get("presets") or [])
             print(f"  预设·{label}：{'开' if on else '关'}（{len(doms)} 个域名）")
         ui_line()
-        ui_items([(1, "添加规则（域名后缀或 IP 段，如 netflix.com）", None),
-                  (2, "删除规则", None), (3, "预设开关", None), (0, "返回", None)])
+        ui_items([(1, "添加规则（域名/IP、geosite、geoip）", None),
+                  (2, "删除规则", None), (3, "预设开关", None),
+                  (4, "刷新规则集（geosite/geoip 立即拉最新，每天也会自动刷新）", None),
+                  (0, "返回", None)])
         c = _ask("选择: ").strip()
         if c == "1":
-            r = _home_norm_rule(_ask("  规则: "))
-            if not r:
-                print("  ✗ 规则不合法（域名如 netflix.com，或 IP 段如 203.0.113.0/24）。")
-            elif r in rules:
-                print("  已有这条规则。")
-            else:
-                old = copy.deepcopy(st)
-                st["rules"] = rules + [r]
-                if not _home_report(*_home_apply(st, old_st=old)[:2], f"已添加 {r}（分流开时生效）"):
-                    st.clear(); st.update(old)
+            _home_add_rule_menu(st)
+        elif c == "4":
+            _home_geo_refresh(st, manual=True)
         elif c == "2":
             n = _ask("  删第几条（编号）: ").strip()
             if n.isdigit() and 1 <= int(n) <= len(rules):
