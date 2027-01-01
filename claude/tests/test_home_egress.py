@@ -133,8 +133,8 @@ chk(link.startswith("ss://") and "s3cret-pw" not in link and "home.example" not 
     "链接只含入站参数、无落地机凭据/地址")
 ylines, nodes = m.parse_nodes([link])
 chk(len(nodes) == 1 and 'type: "ss"' in ylines[0] and nodes[0][1]["type"] == "ss"
-    and nodes[0][1]["name"] == "我家宽带",
-    "节点名只用落地名、不加中转机前缀（前缀带国旗会被地区自动选择组扫进去）")
+    and nodes[0][1]["name"] == "我家宽带·SOCKS5",
+    "节点名「名称·SOCKS5」、不加中转机前缀（前缀带国旗会被地区自动选择组扫进去）")
 d = nodes[0][1]
 ob = m.mihomo_to_sb_outbound("ss", d)
 chk(ob and ob["type"] == "shadowsocks" and ob["method"] == "2022-blake3-aes-128-gcm"
@@ -261,7 +261,7 @@ chk(nodes[0][1]["cipher"] == "2022-blake3-aes-128-gcm"
     and m.mihomo_to_sb_outbound("ss", nodes[0][1])["method"] == "2022-blake3-aes-128-gcm"
     and "encrypt-method=2022-blake3-aes-128-gcm" in m.shadowrocket_line(nodes[0][1]["name"], nodes[0][1]),
     "ss2022：mihomo/sing-box/小火箭三格式一致")
-chk(m._home_unique_name(multi, "us🏠") == "us🏠2" and m._home_unique_name(multi, "家宽") == "家宽",
+chk(m._home_unique_name(multi, "us🏠") == "us🏠2" and m._home_unique_name(multi, "") == "",
     "多落地：重名自动加序号")
 # 老单落地状态迁移：凭据/名字/开关不丢，入口换 ss2022 新密钥，端口不变
 legacy = {"server": "home.example", "port": 1080, "username": "u1", "password": "s3cret-pw",
@@ -302,7 +302,13 @@ chk(m._home_parse_link("https://node.example") is None, "非 socks 链接拒绝"
 chk(m._home_norm_rule("*.Netflix.COM.") == "netflix.com", "规则规范化 *.+大小写")
 chk(m._home_norm_rule("9.0.0.9/24") == "9.0.0.0/24", "IP 段规范化")
 chk(m._home_norm_rule("not a domain") is None and m._home_norm_rule("") is None, "坏规则拒绝")
-chk(m._home_clean_name("a·b#c") == "a b c" and m._home_clean_name("") == "家宽", "节点名清洗/默认")
+chk(m._home_clean_name("a·b#c") == "a b c" and m._home_clean_name("") == ""
+    and m._home_clean_name("家宽") == "" and m._home_clean_name("us·SOCKS5") == "us",
+    "节点名清洗：没填/老默认家宽为空、完整名不叠后缀")
+chk(m._home_node_name("") == "SOCKS5" and m._home_node_name("家宽") == "SOCKS5"
+    and m._home_node_name("家宽2") == "SOCKS52" and m._home_node_name("us🏠") == "us🏠·SOCKS5"
+    and m._link_name(m._home_link(landing(name=""))) == "SOCKS5",
+    "节点名规格：没填=SOCKS5，填了=名称·SOCKS5，存量老默认自动改名")
 chk(m._home_valid_server("home.example") and not m._home_valid_server("bad host"),
     "落地机地址校验")
 
@@ -448,10 +454,10 @@ chk(all(t in out for t in top)
     "菜单9顶层顺序/当前值：1添加 2管理(2个) 3分流(关) 4写入订阅(开) 0返回")
 sub = ["1. 分流开关　当前：关",
        "2. 分流规则（增删/预设）　当前：1 条",
-       "3. 分流出口（规则命中走哪个落地）　当前：jp🏠"]
+       "3. 分流出口（规则命中走哪个落地）　当前：jp🏠·SOCKS5"]
 chk(all(t in out for t in sub)
     and [out.index(t) for t in sub] == sorted(out.index(t) for t in sub),
-    "菜单9→3子菜单顺序/当前值：1分流开关(关) 2分流规则(1条) 3分流出口(jp🏠)")
+    "菜单9→3子菜单顺序/当前值：1分流开关(关) 2分流规则(1条) 3分流出口(jp🏠·SOCKS5)")
 # 分流开关在子菜单里拨：顶层第 3 项当前值跟着变
 out = drive_menu(["3", "1", "0", "0"])
 chk(m._home_load()["split"] is True and "1. 分流开关　当前：开" in out
@@ -459,7 +465,7 @@ chk(m._home_load()["split"] is True and "1. 分流开关　当前：开" in out
     "菜单9→3→1 开分流：子菜单/顶层当前值都变开")
 out = drive_menu(["3", "3", "1", "0", "3", "3", "2", "0", "0"])
 chk(m._home_load()["split_target"] == "2"
-    and "3. 分流出口（规则命中走哪个落地）　当前：us🏠" in out,
+    and "3. 分流出口（规则命中走哪个落地）　当前：us🏠·SOCKS5" in out,
     "菜单9→3→3 改分流出口：当前值显示新落地名")
 drive_menu(["3", "1", "0", "0"])
 chk(m._home_load()["split"] is False, "菜单9→3→1 关分流")
@@ -531,8 +537,9 @@ try:
 finally:
     m._ask, m.next_port, m._home_show_test = old_ask, old_port, old_show
 chk(first and first["landings"][0]["in_sub"] is True
-    and any(l.startswith("ss://") for l in m.read_saved_links()),
-    "第一个落地：默认写入订阅配置开")
+    and any(l.startswith("ss://") and m._link_name(l) == "SOCKS5"
+            for l in m.read_saved_links()),
+    "第一个落地：默认写入订阅配置开、没填名节点名 SOCKS5")
 m._home_apply(None, old_st=m._home_load())
 # docs 编号同步（README 只挂文档链接、无菜单布局）
 doc09 = open(os.path.join(ROOT, "docs", "09-home-egress.md"), encoding="utf-8").read()
@@ -556,8 +563,8 @@ chk(m._home_links_heal() is True, "自愈：带中转前缀的旧家宽链接被
 saved = m.read_saved_links()
 chk(old_link not in open(m.NODE_FILE).read()
     and sum(1 for l in saved if l.startswith("ss://")) == 1
-    and m._link_name([l for l in saved if l.startswith("ss://")][0]) == "us🏠",
-    "自愈后只有一条无前缀家宽链接、尾部保留")
+    and m._link_name([l for l in saved if l.startswith("ss://")][0]) == "us🏠·SOCKS5",
+    "自愈后只有一条无前缀家宽链接（名称·SOCKS5）、尾部保留")
 chk(open(m.NODE_FILE).read().endswith(TAIL), "自愈改名：订阅链接尾部原样保留")
 chk(m._home_links_heal() is False, "自愈改名幂等")
 m._home_apply(None, old_st=m._home_load())
@@ -604,12 +611,29 @@ chk(any(l.startswith("♻️全部自动选择") and "日本家宽" not in l and
 chk(any(l.startswith("🧠OpenAI") and "policy-regex-filter=.*" in l for l in sr_iso.splitlines()),
     "小火箭 select 服务组保留 .* 手动选家宽")
 
+# 回归（2027-01-01 真机）：无中国节点+有家宽时，🎯直连 不能引用没生成的
+# 🇨🇳中国自动选择——#1267 为排家宽让隔离逻辑在无中国节点时也跑，直连分支没设防，
+# 往直连里插了中国组引用但组本身只在有中国节点时才生成，FlClash 整份配置加载失败。
+chk(m.CN_GROUP not in mh_groups and m.CN_GROUP not in iso,
+    "无中国节点+有家宽：mihomo 不生成也不引用中国自动选择组")
+chk(m.CN_GROUP not in sr_groups and m.CN_GROUP not in sr_iso,
+    "无中国节点+有家宽：小火箭不生成也不引用中国自动选择组")
+chk(all(o["tag"] != m.CN_GROUP for o in sb_objs),
+    "无中国节点+有家宽：sing-box 不生成中国自动选择组")
+# 有中国节点时照常：组生成、直连引用它
+cn_pool = names_pool + ["🇨🇳CN·hy2"]
+mh_cn, _ = m._mihomo_country(cn_pool, (), home_nm)
+iso_cn = m._mihomo_cn_isolate(tpl_mh, cn_pool, home_nm)
+sr_cn = m._sr_cn_isolate(tpl_sr, cn_pool, regex=False, exclude=home_nm)
+chk(m.CN_GROUP in mh_cn and m.CN_GROUP in iso_cn and m.CN_GROUP in sr_cn,
+    "有中国节点：mihomo/小火箭中国组生成且直连引用照常")
+
 # 聚合重名：两台同名落地聚合后自动加 ¹² 区分（_dedup_names 现有机制）
 l1 = m._home_link(landing(name="us🏠"), host="a.example")
 l2 = m._home_link(landing(name="us🏠", in_port=23457), host="b.example")
 agg = m.aggregated_links([l1, l2])
 agg_names = [m._link_name(u) for u in agg]
-chk(set(agg_names) == {"¹us🏠", "²us🏠"},
+chk(set(agg_names) == {"¹us🏠·SOCKS5", "²us🏠·SOCKS5"},
     f"聚合两台同名落地：自动加上标区分 {agg_names}")
 
 print()
