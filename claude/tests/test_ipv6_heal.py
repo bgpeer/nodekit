@@ -120,4 +120,30 @@ check("有状态文件绕过节流并用存的前缀补", x._ipv6_heal() == V6
 # deprecated 地址：_global_ipv6 挑不到源（返回空）→ 走自愈补上（上面已覆盖路径）
 check("deprecated 走自愈路径（挑不到源即补）", True)
 
+# 每天 03:20 cfg-auto 顺带自愈（2027-01-02：长期不进面板的人也要自动补）。
+# 把 cfg_auto_run 里自愈段的其他依赖全换成空操作，_cfg_auto_due 返回 None
+# （今天已跑过）——自愈挂在 due 检查之前，照样要跑；不交互、不等输入。
+for _fn in ("setup_cfg_auto_cron", "setup_selfupd_cron", "_heal_other_crons",
+            "_home_geo_daily"):
+    setattr(x, _fn, lambda: None)
+for _fn in ("_relay_port_heal", "_vmess_insec_heal", "_cdn_links_heal",
+            "_home_links_heal", "_acme_cron_heal", "fake_site_heal",
+            "sr_onelink_heal", "_sub_server_heal", "_nginx_rules_heal",
+            "_caddy_naive_heal", "_xray_pq_health", "read_saved_links"):
+    setattr(x, _fn, lambda: None)
+x._cfg_auto_due = lambda: None
+x.os.path.exists = lambda p: False
+_healed = []
+x._ipv6_heal = lambda: _healed.append(1) or V6
+x.cfg_auto_run()
+check("每日 cfg-auto 调用 IPv6 自愈（due 检查之前）", _healed == [1])
+def _boom():
+    raise RuntimeError("boom")
+x._ipv6_heal = _boom
+try:
+    x.cfg_auto_run(); _ok = True
+except Exception:
+    _ok = False
+check("自愈抛异常不挡 cfg-auto 后续", _ok)
+
 print("\nALL PASS" if not bad else f"\nFAIL {bad}"); sys.exit(1 if bad else 0)
