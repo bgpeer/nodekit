@@ -8952,6 +8952,15 @@ def cfg_auto_run():
     if os.path.exists(CORE_CRON_FILE):
         setup_core_update_cron()                # 内核每月那条也一起对齐（老装机是按 6 月写死的）
     _heal_other_crons()
+    try:
+        _v6 = _ipv6_heal()                      # IPv6 掉了每天自动补：长期不进面板的人靠这条（2027-01-02 仓库主人指出
+                                                # 只挂进面板不够）。挂 cfg-auto 不挂 02:50 自更新：自更新菜单 20 能关，
+                                                # 这条每天必跑、且在自更新之后用的是新版代码。自愈自带节流/状态文件，
+                                                # 真没 IPv6 的机器一天试一次静默放弃，不拖慢、不刷屏
+    except Exception:
+        _v6 = ""                                # 自愈出任何意外都不能挡住后面的配置重生成
+    if _v6:
+        print(f"{time.strftime('%F %T')} 已自动配上 IPv6（{_v6}）")
     if _relay_port_heal():                      # 中转地址带着旧端口：重生成（cfg-auto 下面本来也会重生成，先修好兜底）
         print(f"{time.strftime('%F %T')} 已修好配置里的中转地址")
     if _vmess_insec_heal():                     # 自签 vmess 缺跳过证书校验：补上（不进菜单的机器也能修好）
