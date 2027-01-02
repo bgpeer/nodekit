@@ -1450,9 +1450,11 @@ def _V6_80():
 
 IPV6_SYSCTL_FILE = "/etc/sysctl.d/99-bgpeer-ipv6.conf"
 IPV6_HEAL_MARK = BGP_DIR + "/.ipv6_heal_tried"   # 上次尝试时间戳；没配上的机器别每次进面板都等
+IPV6_HEAL_STATE = BGP_DIR + "/ipv6-heal.json"    # 学到过的 RA 前缀+网卡；有它证明机器有 IPv6，不受一天节流
 
 def _global_ipv6():
-    """本机已配好的公网 IPv6（没有返回 ''）。UDP connect 只让内核挑源地址，不发包。"""
+    """本机已配好的公网 IPv6（没有返回 ''）。UDP connect 只让内核挑源地址，不发包。
+       地址 deprecated（preferred_lft=0）时内核一般不挑它当源，这里自然返回 '' 走自愈。"""
     try:
         sk = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
         sk.connect(("2001:4860:4860::8888", 53))
@@ -1482,6 +1484,98 @@ def _send_router_solicitation(iface):
     except (OSError, ValueError):
         pass
 
+def _parse_ra_prefixes(data):
+    """解析 ICMPv6 RA（type 134）里的 Prefix Information 选项，返回可 SLAAC 的前缀列表。
+       只收：auto 标志（A 位）、valid lifetime > 0、prefixlen == 64、全局单播前缀。
+       截断/畸形报文一律返回已解析到的部分，不抛异常。"""
+    out = []
+    try:
+        if len(data) < 16 or data[0] != 134:
+            return out
+        pos = 16                                    # RA 固定头 16 字节，其后是选项
+        while pos + 2 <= len(data):
+            otype, olen = data[pos], data[pos + 1] * 8
+            if olen < 8 or pos + olen > len(data):
+                break
+            if otype == 3 and olen >= 32:           # Prefix Information
+                plen = data[pos + 2]
+                flags = data[pos + 3]
+                valid, _pref = struct.unpack("!II", data[pos + 4:pos + 12])
+                prefix = ipaddress.IPv6Address(data[pos + 16:pos + 32])
+                if (flags & 0x40 and valid > 0 and plen == 64
+                        and prefix.is_global and not prefix.is_multicast):
+                    out.append(str(prefix))
+            pos += olen
+    except (ValueError, struct.error):
+        pass
+    return out
+
+def _listen_ra_prefix(iface, timeout=4.0):
+    """发 RS 后监听 RA，抓到第一个可 SLAAC 前缀就返回；超时/失败返回 ''。总等待有上限。"""
+    try:
+        sk = socket.socket(socket.AF_INET6, socket.SOCK_RAW, socket.IPPROTO_ICMPV6)
+        sk.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, iface.encode() + b"\0")
+        sk.settimeout(timeout)
+        _send_router_solicitation(iface)
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                data, _ = sk.recvfrom(2048)
+            except OSError:
+                break
+            got = _parse_ra_prefixes(data)
+            if got:
+                sk.close()
+                return got[0]
+        sk.close()
+    except (OSError, ValueError):
+        pass
+    return ""
+
+def _eui64_addr(prefix, mac):
+    """RA 前缀 + MAC 派生 EUI-64 后缀（翻转 U/L 位）拼完整地址；MAC 畸形返回 ''。"""
+    try:
+        parts = [int(p, 16) for p in mac.strip().split(":")]
+        if len(parts) != 6:
+            return ""
+        parts[0] ^= 0x02
+        suffix = bytes(parts[:3] + [0xFF, 0xFE] + parts[3:])
+        net = ipaddress.IPv6Network(prefix + "/64", strict=False)
+        return str(net.network_address + int.from_bytes(suffix, "big"))
+    except ValueError:
+        return ""
+
+def _iface_mac(iface):
+    try:
+        return open(f"/sys/class/net/{iface}/address").read().strip()
+    except OSError:
+        return ""
+
+def _ipv6_heal_state():
+    try:
+        d = json.load(open(IPV6_HEAL_STATE))
+        if d.get("prefix") and d.get("iface"):
+            return d
+    except (OSError, ValueError):
+        pass
+    return {}
+
+def _ipv6_heal_save(prefix, iface):
+    try:
+        os.makedirs(BGP_DIR, exist_ok=True)
+        with open(IPV6_HEAL_STATE, "w") as f:
+            json.dump({"prefix": prefix, "iface": iface}, f)
+        os.chmod(IPV6_HEAL_STATE, 0o600)
+    except OSError:
+        pass
+
+def _sysctl_key(scope, name):
+    """网卡名带点（VLAN 子接口 eth0.100）时点分 key 会歧义，改用斜杠分隔形式，
+       sysctl -w 和 sysctl.d 都认。"""
+    if "." in scope or "/" in scope:
+        return f"net/ipv6/conf/{scope}/{name}"
+    return f"net.ipv6.conf.{scope}.{name}"
+
 def _ipv6_heal():
     """自愈：机器分配了 IPv6、系统却没配上 → 打开 SLAAC 自动配置让它自己配上。配上返回地址。
 
@@ -1490,26 +1584,37 @@ def _ipv6_heal():
        没人再配。accept_ra=2 是「开着转发也接受 RA」的正规开关，net-optimize 写了 all/default
        但网卡自己的值可能被别处压住，这里按网卡补齐并持久化。机器真没 IPv6（没 RA 回应）就
        静默放弃，一天最多试一次，不拖慢进面板。静态分配、不发 RA 的商家救不了——脚本猜不到
-       分配的地址，那种只能手动填。"""
+       分配的地址，那种只能手动填。
+
+       2027-01-02 同一台 DMIT 真机：RA 正常发（/64、auto、valid 86400），accept_ra/autoconf/
+       pinfo 全对、默认路由学到了，内核就是不生成 SLAAC 地址，关开 accept_ra 重触发+等 60 秒
+       也不生成；手动按 RA 前缀+EUI-64 后缀 ip -6 addr add 后立刻通。地址 preferred lifetime
+       一过期就自己消失，所以这种机器每次进面板都要能补：学到的前缀存状态文件，证明有 IPv6
+       的机器不受一天节流；先等内核自己配，配不上就抓 RA 前缀手动补（抓不到用存的）。"""
     if not _ipv6_ok() or _global_ipv6():
         return ""
-    try:
-        # 一天最多试一次；但脚本升级了就再试——新版可能修了触发方式（2026-12-16 RS 就是）
-        if (time.time() - os.path.getmtime(IPV6_HEAL_MARK) < 86400
-                and open(IPV6_HEAL_MARK).read().strip() == SCRIPT_VERSION):
-            return ""
-    except OSError:
-        pass
+    state = _ipv6_heal_state()
+    if not state:
+        try:
+            # 一天最多试一次；但脚本升级了就再试——新版可能修了触发方式（2026-12-16 RS 就是）
+            if (time.time() - os.path.getmtime(IPV6_HEAL_MARK) < 86400
+                    and open(IPV6_HEAL_MARK).read().strip() == SCRIPT_VERSION):
+                return ""
+        except OSError:
+            pass
     iface = _default_iface()
     if not iface:
         return ""
     lines = []
     for scope in ("all", "default", iface):
-        lines.append(f"net.ipv6.conf.{scope}.accept_ra = 2")
-        lines.append(f"net.ipv6.conf.{scope}.autoconf = 1")
+        lines.append(f"{_sysctl_key(scope, 'accept_ra')} = 2")
+        lines.append(f"{_sysctl_key(scope, 'autoconf')} = 1")
+        lines.append(f"{_sysctl_key(scope, 'accept_ra_pinfo')} = 1")
+        lines.append(f"{_sysctl_key(scope, 'accept_ra_defrtr')} = 1")
+        lines.append(f"{_sysctl_key(scope, 'disable_ipv6')} = 0")
         # 关隐私临时地址：地址后缀会轮换，CF 里手填的 AAAA 就对不上了（2026-12-16 Evan 实测：
         # 旧 AAAA 后缀和新配上的不一样）。服务端要的是稳定地址，不是隐私。
-        lines.append(f"net.ipv6.conf.{scope}.use_tempaddr = 0")
+        lines.append(f"{_sysctl_key(scope, 'use_tempaddr')} = 0")
     try:
         with open(IPV6_SYSCTL_FILE, "w") as f:
             f.write("\n".join(lines) + "\n")
@@ -1520,15 +1625,33 @@ def _ipv6_heal():
     # accept_ra 从关到开不会立刻发 RS 要公告。2026-12-16 Evan 的 DMIT 实测：autoconf 关再开
     # 也没触发，地址没配上。直接自己发一个 ICMPv6 路由请求（RS）到 ff02::2，路由器回 RA，
     # 内核按刚打开的 accept_ra/autoconf 生成地址。发 RS 要 root，面板本来就是 root 跑。
-    sh(f"sysctl -w net.ipv6.conf.{iface}.autoconf=0 >/dev/null 2>&1", check=False)
-    sh(f"sysctl -w net.ipv6.conf.{iface}.autoconf=1 >/dev/null 2>&1", check=False)
-    _send_router_solicitation(iface)
+    # 监听 RA 顺手把前缀抓下来：内核配不上时（2027-01-02 实测）手动补要用。
+    sh(f"sysctl -w {_sysctl_key(iface, 'autoconf')}=0 >/dev/null 2>&1", check=False)
+    sh(f"sysctl -w {_sysctl_key(iface, 'autoconf')}=1 >/dev/null 2>&1", check=False)
+    prefix = _listen_ra_prefix(iface)
+    if prefix:
+        _ipv6_heal_save(prefix, iface)
+    elif state.get("iface") == iface:
+        prefix = state.get("prefix", "")           # 这次没抓到 RA，用上次学到的（同网卡才用）
     try:
         os.makedirs(BGP_DIR, exist_ok=True)
         open(IPV6_HEAL_MARK, "w").write(SCRIPT_VERSION)
     except OSError:
         pass
-    for _ in range(6):                            # RA 回应 + DAD 一般 1~3 秒
+    for _ in range(10):                           # RA 回应 + DAD 一般 1~5 秒
+        time.sleep(0.5)
+        ip = _global_ipv6()
+        if ip:
+            return ip
+    if not prefix:
+        return ""                                  # 没 RA 前缀：真没 IPv6 或静态分配，静默放弃
+    # 内核不生成 SLAAC 地址（2027-01-02 实测）：按 RA 前缀+EUI-64 手动补，补完验证能挑源才算成。
+    addr = _eui64_addr(prefix, _iface_mac(iface))
+    if not addr:
+        return ""
+    out = sh(f"ip -6 addr add {addr}/64 dev {iface} 2>&1", check=False)
+    # File exists = 地址已经在（可能 deprecated），视为已配，往下验证
+    for _ in range(6):                            # DAD 一般 1 秒内
         time.sleep(0.5)
         ip = _global_ipv6()
         if ip:

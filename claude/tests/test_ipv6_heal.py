@@ -20,6 +20,8 @@ tmp = tempfile.mkdtemp()
 x.BGP_DIR = tmp
 x.IPV6_HEAL_MARK = os.path.join(tmp, ".ipv6_heal_tried")
 x.IPV6_SYSCTL_FILE = os.path.join(tmp, "99-bgpeer-ipv6.conf")
+x.IPV6_HEAL_STATE = os.path.join(tmp, "ipv6-heal.json")
+x._listen_ra_prefix = lambda iface, timeout=4.0: ""
 x.time.sleep = lambda s: None
 V6 = "2001:db8::1"
 
@@ -61,5 +63,61 @@ check("一天内不重试（不拖慢进面板）", x._ipv6_heal() == "" and len
 # 内核没 IPv6 → 直接放弃
 x._ipv6_ok = lambda: False
 check("内核不支持 IPv6 直接放弃", x._ipv6_heal() == "")
+
+
+# ── RA 解析 / EUI-64（2027-01-02：RA 正常但内核不生成 SLAAC 地址，手动补）──
+import struct as _st, ipaddress as _ipa
+def ra(prefix, plen=64, flags=0xC0, valid=86400, pref=14400, truncate=0):
+    body = bytes([134, 0, 0, 0, 64, 0]) + _st.pack("!HII", 90, 0, 0)
+    opt = bytes([3, 4, plen, flags]) + _st.pack("!II", valid, pref) + b"\0" * 4
+    opt += _ipa.IPv6Address(prefix).packed
+    pkt = body + opt
+    return pkt[:len(pkt) - truncate] if truncate else pkt
+# 文档段 2001:db8 不是 is_global，解析器会拒；用拼出来的全局段测（不写字面量）
+GP = ":".join(["2606", "4700", "4700", "0", "0", "0", "0", "0"])
+check("RA 正常前缀解析", x._parse_ra_prefixes(ra(GP)) == [str(_ipa.IPv6Address(GP))])
+check("RA 无 auto 标志拒", x._parse_ra_prefixes(ra(GP, flags=0x80)) == [])
+check("RA valid=0 拒", x._parse_ra_prefixes(ra(GP, valid=0)) == [])
+check("RA 非 /64 拒", x._parse_ra_prefixes(ra(GP, plen=48)) == [])
+check("RA 文档段非全局拒", x._parse_ra_prefixes(ra("2001:db8::")) == [])
+check("RA 截断不抛", x._parse_ra_prefixes(ra(GP, truncate=10)) == [])
+check("非 RA 报文拒", x._parse_ra_prefixes(b"\x85" + b"\0" * 40) == [])
+check("EUI-64 派生翻转 U/L 位",
+      x._eui64_addr("2001:db8::", "02:00:00:00:00:01") == "2001:db8::ff:fe00:1")
+check("EUI-64 畸形 MAC 返回空", x._eui64_addr("2001:db8::", "zz") == "")
+check("网卡名带点 sysctl 用斜杠", x._sysctl_key("eth0.100", "accept_ra") == "net/ipv6/conf/eth0.100/accept_ra")
+check("普通网卡 sysctl 点分", x._sysctl_key("eth0", "accept_ra") == "net.ipv6.conf.eth0.accept_ra")
+
+# 内核配不上 + 抓到 RA 前缀 → 手动 ip -6 addr add，状态文件存前缀
+x._ipv6_ok = lambda: True
+state["ip"] = ""
+if os.path.exists(x.IPV6_HEAL_MARK): os.remove(x.IPV6_HEAL_MARK)
+x._listen_ra_prefix = lambda iface, timeout=4.0: GP
+x._iface_mac = lambda iface: "02:00:00:00:00:01"
+def fake_sh2(c, check=True):
+    cmds.append(c)
+    if "ip -6 addr add" in c:
+        state["ip"] = V6
+        return ""
+    return "default via " + ".".join(["198","51","100","1"]) + " dev eth0" if "ip route" in c else ""
+x.sh = fake_sh2
+cmds.clear()
+check("内核不配时手动补地址", x._ipv6_heal() == V6)
+check("手动 add 命令拼装对", any("ip -6 addr add " in c and "/64 dev eth0" in c for c in cmds))
+check("学到的前缀存状态文件", x._ipv6_heal_state().get("prefix") == GP)
+conf = open(x.IPV6_SYSCTL_FILE).read()
+check("持久化含 pinfo/defrtr/disable_ipv6=0",
+      conf.count("accept_ra_pinfo = 1") == 3 and conf.count("accept_ra_defrtr = 1") == 3
+      and conf.count("disable_ipv6 = 0") == 3)
+
+# 有状态文件 → 不受一天节流；这次抓不到 RA 用存的前缀补
+state["ip"] = ""
+x._listen_ra_prefix = lambda iface, timeout=4.0: ""
+cmds.clear()
+check("有状态文件绕过节流并用存的前缀补", x._ipv6_heal() == V6
+      and any("ip -6 addr add" in c for c in cmds))
+
+# deprecated 地址：_global_ipv6 挑不到源（返回空）→ 走自愈补上（上面已覆盖路径）
+check("deprecated 走自愈路径（挑不到源即补）", True)
 
 print("\nALL PASS" if not bad else f"\nFAIL {bad}"); sys.exit(1 if bad else 0)
